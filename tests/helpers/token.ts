@@ -21,7 +21,7 @@ import {
   Transaction,
   type TransactionInstruction,
 } from "@solana/web3.js";
-import type { LiteSVM } from "litesvm";
+import type { LiteSVM } from "./litesvm";
 import { MINT_AMOUNT, TOKEN_DECIMALS } from "./constants";
 import { sendTransaction } from "./svm";
 

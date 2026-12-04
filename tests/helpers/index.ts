@@ -6,6 +6,7 @@ export * from "./chart";
 export * from "./connection";
 export * from "./constants";
 export * from "./delegate";
+export * from "./litesvm";
 export * from "./operator";
 export * from "./setup";
 export * from "./svm";

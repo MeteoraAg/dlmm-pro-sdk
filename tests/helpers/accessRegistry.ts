@@ -13,7 +13,7 @@
  */
 import type { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import BN from "bn.js";
-import type { LiteSVM } from "litesvm";
+import type { LiteSVM } from "./litesvm";
 import {
   createAccessRegistryProgram,
   deriveOperator,

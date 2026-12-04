@@ -1,7 +1,8 @@
 import { BN } from "@coral-xyz/anchor";
 import { AccountLayout } from "@solana/spl-token";
 import { Keypair, PublicKey, Transaction } from "@solana/web3.js";
-import type { LiteSVM, TransactionMetadata } from "litesvm";
+import type { TransactionMetadata } from "litesvm";
+import type { LiteSVM } from "./litesvm";
 import {
   derivePosition,
   deriveTickArrayBitmapExtension,

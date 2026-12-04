@@ -53,9 +53,10 @@
     "decimal.js": "^10.6.0"
   },
   "devDependencies": {
+    "@solana/kit": "^8.6.0",
     "@types/bn.js": "^5.2.0",
     "@types/node": "^24.13.3",
-    "litesvm": "0.8.0",
+    "litesvm": "1.6.1",
     "prettier": "^3.9.6",
     "tsup": "^8.5.1",
     "tsx": "^4.23.12",
