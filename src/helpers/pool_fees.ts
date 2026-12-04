@@ -41,9 +41,10 @@ export function validateDynamicFeeParameters(
       "decayPeriod must be <= MAX_REFERENCE_AGE",
     );
   }
-  if (!isIntegerIn(params.reductionFactor, 1, MAX_BASIS_POINT)) {
+  // MAX_BASIS_POINT would keep the whole volatility on every decay
+  if (!isIntegerIn(params.reductionFactor, 1, MAX_BASIS_POINT - 1)) {
     throw PoolError.invalidParameters(
-      "reductionFactor must be in 1..=MAX_BASIS_POINT",
+      "reductionFactor must be in 1..MAX_BASIS_POINT",
     );
   }
   assertNonZeroU16(
