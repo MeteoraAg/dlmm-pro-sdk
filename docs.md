@@ -10,6 +10,8 @@
 - [Pool Functions](#pool-functions)
   - [quoteExactIn](#quoteexactin)
   - [swap](#swap)
+  - [quotePartialFill](#quotepartialfill)
+  - [swapPartialFill](#swappartialfill)
   - [initializePoolWithStaticConfig](#initializepoolwithstaticconfig)
   - [initializePoolWithDynamicConfig](#initializepoolwithdynamicconfig)
   - [initializeLaunchPool](#initializelaunchpool)
@@ -57,10 +59,12 @@
   - [decodeLimitOrderData](#decodelimitorderdata)
   - [decodeObservations](#decodeobservations)
   - [fetchTokenBadge](#fetchtokenbadge)
+  - [fetchCircuitBreaker](#fetchcircuitbreaker)
   - [Other State Methods](#other-state-methods)
 
 - [Quote Functions](#quote-functions)
   - [quoteExactIn (pure)](#quoteexactin-pure)
+  - [quotePartialFill (pure)](#quotepartialfill-pure)
   - [tickArraysForSwap](#tickarraysforswap)
   - [calculateTransferFeeExcludedAmount](#calculatetransferfeeexcludedamount)
   - [calculateTransferFeeIncludedAmount](#calculatetransferfeeincludedamount)
@@ -106,6 +110,7 @@
 - [Account Codec Helpers](#account-codec-helpers)
   - [encodePoolExtensions](#encodepoolextensions)
   - [isSupportExtension](#issupportextension)
+  - [isActionEnabled](#isactionenabled)
   - [Raw Account Decoders](#raw-account-decoders)
 
 - [Base Fee and Activation Functions](#base-fee-and-activation-functions)
@@ -312,9 +317,10 @@ const minimumOutputAmount = quote.transferFeeExcludedOutAmount
   `transferFeeExcludedOutAmount`.
 - `hasReferral` changes only how the protocol fee is split (`hostFee`,
   `protocolFee`, `partnerFee`), not what the swapper receives.
-- Throws `AmountIsZero` for a zero input, `InvalidActivationAccess` when
-  swaps are disabled or the pool is not yet active for `swapper`, and
-  `LiquidityIsZero` when no initialized tick array lies in the swap direction.
+- Throws `AmountIsZero` for a zero input or one the input mint's transfer
+  fee takes whole, `InvalidActivationAccess` when swaps are disabled or the
+  pool is not yet active for `swapper`, and `LiquidityIsZero` when no
+  initialized tick array lies in the swap direction.
 
 ---
 
@@ -380,12 +386,176 @@ await sendAndConfirmTransaction(connection, tx, [user]);
 - Pass the `tickArrays` and `tickArrayBitmapExtension` of a quote whose
   `amountLeft` is zero. The program reverts with `NotConsumingFullAmountIn`
   unless the swap consumes all of `inputAmount`.
-- The program takes the direction from the mint of `userTokenOut`; the
-  builder uses `swapForY` to pick the default accounts and resolve the
-  transfer-hook accounts of each leg.
+- The program takes the direction from the mints of `userTokenIn` and
+  `userTokenOut`, and reverts with `InvalidAccount` unless they are the
+  pool's two mints; the builder uses `swapForY` to pick the default accounts
+  and resolve the transfer-hook accounts of each leg.
 - `referral` must hold the fee token: the output mint, or token Y on a pool
   with `CollectFeeMode.OnlyY`. It may be the swapper's own account.
 - Throws `AmountIsZero` for a zero `inputAmount`.
+
+---
+
+### quotePartialFill
+
+Quotes a `swapPartialFill` from the current on-chain state and returns the
+accounts it needs.
+
+**Function**
+
+```typescript
+quotePartialFill(params: QuotePartialFillRequest): Promise<QuotePartialFillResponse>
+```
+
+**Parameters**
+
+```typescript
+type QuotePartialFillRequest = {
+  pool: PublicKey; // Pool address
+  inputAmount: BN; // Most the swapper sends, before the input mint's transfer fee
+  swapForY: boolean; // true sells X for Y, false sells Y for X
+  tickIdLimit: number | null; // Tick the price must not move past; null for no limit
+  hasReferral?: boolean; // The swap passes a referral account; default false
+  swapper?: PublicKey | null; // Swapping wallet; a whitelisted swapper can quote before activation
+  maxTickArrays?: number; // Initialized tick arrays to load in the swap direction; default 3
+};
+```
+
+**Returns**
+
+```typescript
+type QuotePartialFillResponse = {
+  quote: QuotePartialFillResult; // See quotePartialFill (pure)
+  tickArrays: PublicKey[]; // Pass to swapPartialFill
+  tickArrayBitmapExtension: PublicKey | null; // Pass to swapPartialFill; set when the pool has a bitmap extension
+};
+```
+
+**Example**
+
+```typescript
+const inputAmount = new BN(1_000_000);
+const tickIdLimit = -120; // Sell X until the price reaches tick -120
+const { quote, tickArrays, tickArrayBitmapExtension } =
+  await client.pool.quotePartialFill({
+    pool,
+    inputAmount,
+    swapForY: true,
+    tickIdLimit,
+    swapper: user.publicKey,
+  });
+// The swap takes quote.amountIn and leaves quote.amountLeft with the swapper.
+```
+
+**Notes**
+
+- `tickIdLimit` is in `MIN_TICK_ID..=MAX_TICK_ID` and need not be a multiple
+  of the pool's tick spacing. A swap that reaches it leaves the price on that
+  tick's sqrt price, with `nextTickId` at `tickIdLimit - 1` when `swapForY`
+  and at `tickIdLimit` otherwise.
+- With a `tickIdLimit`, `tickArrays` ends at the tick array holding it. When
+  more than `maxTickArrays` arrays with liquidity lie on the way, the swap
+  stops on the last one loaded and `nextTickId` falls short of the limit;
+  raise `maxTickArrays` or swap again.
+- A price already at `tickIdLimit` quotes `amountIn` zero and an unchanged
+  pool. A range without liquidity costs nothing to cross, so a quote can move
+  the price with `amountIn` zero.
+- With `tickIdLimit` `null` the swap fills as far as the loaded tick arrays
+  reach. It throws `NothingFilled` when they fill nothing, and
+  `LiquidityIsZero` when no initialized tick array lies in the swap
+  direction.
+- The quote uses the clock at read time and does not apply
+  `minimumOutputAmount` or `feeLimit`.
+- Throws `InvalidParameters` for a `tickIdLimit` outside the tick range, and
+  `AmountIsZero` and `InvalidActivationAccess` as `quoteExactIn`.
+
+---
+
+### swapPartialFill
+
+Builds a swap that fills as much of the input as it can without moving the
+price past a tick, and takes only that much from the swapper.
+
+**Function**
+
+```typescript
+swapPartialFill(params: SwapPartialFillParams): Promise<{ tx: Transaction }>
+```
+
+**Parameters**
+
+```typescript
+// The accounts are those of swap.
+type SwapPartialFillParams = Omit<SwapParams, "parameters"> & {
+  parameters: {
+    inputAmount: BN; // Most the swapper sends, before the input mint's transfer fee
+    minimumOutputAmount: BN; // Least the swapper accepts, after the output mint's transfer fee
+    tickIdLimit: number | null; // Tick the price must not move past; null for no limit
+    feeLimit: {
+      maxTransferFeeInputMintBps: number | null; // Highest input mint transfer fee, in basis points; null for no bound
+      maxTransferFeeOutputMintBps: number | null; // Highest output mint transfer fee, in basis points; null for no bound
+      maxTradingFeeNumerator: BN | null; // Highest trading fee, over FEE_DENOMINATOR; null for no bound
+    };
+  };
+};
+```
+
+**Returns**
+
+`{ tx }`. Signer: `user`.
+
+**Example**
+
+```typescript
+const poolState = await client.state.fetchPool(pool);
+const { tx } = await client.pool.swapPartialFill({
+  pool,
+  tokenXMint: poolState.tokenXMint,
+  tokenYMint: poolState.tokenYMint,
+  user: user.publicKey,
+  swapForY: true,
+  tickArrays,
+  tickArrayBitmapExtension,
+  parameters: {
+    inputAmount,
+    minimumOutputAmount: quote.transferFeeExcludedOutAmount
+      .muln(9_950)
+      .divn(10_000),
+    tickIdLimit,
+    feeLimit: {
+      maxTransferFeeInputMintBps: null,
+      maxTransferFeeOutputMintBps: null,
+      maxTradingFeeNumerator: null,
+    },
+  },
+});
+await sendAndConfirmTransaction(connection, tx, [user]);
+```
+
+**Notes**
+
+- Pass the `tickArrays` and `tickArrayBitmapExtension` of `quotePartialFill`.
+  The fill is limited to the tick arrays supplied: when a tick array with
+  liquidity up to `tickIdLimit`, the one holding the limit included, is
+  missing, the swap stops short of the limit and the rest of the input stays
+  with the swapper.
+- A swap that reaches `tickIdLimit` leaves `tickCurrentId` at
+  `tickIdLimit - 1` when `swapForY` and at `tickIdLimit` otherwise, so a
+  limit order can then be opened at `tickIdLimit`. Read `tickCurrentId`
+  before opening it.
+- When the price is already at `tickIdLimit`, the transaction succeeds
+  without changing the pool, and `minimumOutputAmount` must be zero.
+- A swap that only moves the price through a range without liquidity
+  transfers nothing and emits `EvtPoolUpdate` in place of `EvtSwap`.
+- With `tickIdLimit` `null` the swap must take at least one unit of input.
+  The program reverts with `NothingFilled` otherwise, or with
+  `LiquidityIsZero` when no initialized tick array lies in the swap
+  direction.
+- `feeLimit` applies only when some input is filled; a fee above a bound
+  reverts with `ExceededSlippage`.
+- Throws `AmountIsZero` for a zero `inputAmount`, and `InvalidParameters`
+  for a `tickIdLimit` outside `MIN_TICK_ID..=MAX_TICK_ID` or a fee limit that
+  does not fit its integer type.
 
 ---
 
@@ -508,7 +678,7 @@ type InitializePoolWithDynamicParameters = {
       variableFeeControl: number; // u24
       filterPeriod: number; // Seconds; below decayPeriod
       decayPeriod: number; // Seconds
-      reductionFactor: number; // Basis points, 1..=10000
+      reductionFactor: number; // Basis points, 1..=9999
       minDeltaTickForSignificantSwap: number; // Tick move that counts as a significant swap
     } | null; // null disables the dynamic fee; otherwise from getDynamicFeeParams
   };
@@ -2638,6 +2808,47 @@ const badge = await client.state.fetchTokenBadge(deriveTokenBadge(tokenMint));
 
 ---
 
+### fetchCircuitBreaker
+
+Fetches the program's global circuit breaker, which an operator uses to
+disable groups of user instructions.
+
+**Function**
+
+```typescript
+fetchCircuitBreaker(): Promise<CircuitBreaker | null>
+```
+
+**Returns**
+
+```typescript
+type CircuitBreaker = {
+  disabledActions: BN; // Bitmask of disabled ActionGroup values
+  nonce: BN; // Incremented by every update
+  padding: BN[];
+};
+```
+
+`null` until an operator initializes the circuit breaker; every action is
+enabled then.
+
+**Example**
+
+```typescript
+const circuitBreaker = await client.state.fetchCircuitBreaker();
+if (!isActionEnabled(circuitBreaker, ActionGroup.Swap)) {
+  throw new Error("Swaps are disabled");
+}
+```
+
+**Notes**
+
+- The account is the pool authority, `derivePoolAuthority()`. An instruction
+  in a disabled group reverts with `ActionDisabled`.
+- The quotes and builders do not read it.
+
+---
+
 ### Other State Methods
 
 Each returns a `Promise` of the value shown.
@@ -2787,6 +2998,100 @@ const quote = quoteExactIn({
 
 ---
 
+### quotePartialFill (pure)
+
+Runs the program's `swapPartialFill` over accounts you already hold. Nothing
+is fetched.
+
+**Function**
+
+```typescript
+quotePartialFill(params: QuotePartialFillParams): QuotePartialFillResult
+```
+
+**Parameters**
+
+```typescript
+type QuotePartialFillParams = QuoteExactInParams & {
+  tickIdLimit: number | null; // Tick the price must not move past; null for no limit
+};
+```
+
+**Returns**
+
+```typescript
+type QuotePartialFillResult = {
+  amountIn: BN; // Input taken from the swapper, before transferFeeIn
+  transferFeeIn: BN; // Input mint transfer fee on amountIn
+  amountLeft: BN; // Input left with the swapper: inputAmount - amountIn
+  outAmount: BN; // Output the pool sends, before transferFeeOut
+  transferFeeOut: BN; // Output mint transfer fee on outAmount
+  transferFeeExcludedOutAmount: BN; // What the swapper receives; compared with minimumOutputAmount
+  mmFee: BN; // Fee to market-maker liquidity
+  limitOrderFee: BN; // Fee to filled limit orders
+  protocolFee: BN; // Protocol share, after the host and partner fees
+  hostFee: BN; // Paid to the referral account
+  partnerFee: BN; // Accrued to the pool partner
+  feesOnTokenX: boolean; // Whether the fees are taken in token X, as EvtSwap.feesOnTokenX
+  nextSqrtPrice: BN; // Pool sqrt price after the swap
+  nextTickId: number; // Pool tick after the swap
+  nextLiquidity: BN; // Active liquidity after the swap
+  consumedTickArrayIndexes: number[]; // Tick array indexes the swap touched, in order
+};
+```
+
+**Example**
+
+```typescript
+// poolState, extensions, bitmapExtension, the mints and the clock as in the
+// quoteExactIn (pure) example.
+const tickIdLimit = -120;
+const selection = tickArraysForSwap({
+  pool,
+  poolState,
+  extensionState: bitmapExtension,
+  swapForY: true,
+  tickIdLimit,
+});
+const loaded = await client.state.fetchTickArraysWithTicks(
+  selection.tickArrays,
+  { withReward: extensions.rewards !== undefined },
+);
+
+const quote = quotePartialFill({
+  poolAddress: pool,
+  pool: poolState,
+  poolActivation: extensions.activation ?? null,
+  tickArrays: loaded.map(({ tickArray, ticks }) => ({
+    pool: tickArray.pool,
+    tickIndex: tickArray.tickIndex,
+    ticks,
+  })),
+  bitmapExtension,
+  inputAmount: new BN(1_000_000),
+  swapForY: true,
+  tickIdLimit,
+  hasReferral: false,
+  currentSlot: clock.slot,
+  currentTimestamp: clock.timestamp,
+  epoch: clock.epoch,
+  inputMint,
+  outputMint,
+});
+```
+
+**Notes**
+
+- `client.pool.quotePartialFill` does the reads for you.
+- `amountIn`, `transferFeeIn` and `amountLeft` are those of the `EvtSwap`
+  that `swapPartialFill` emits against the same accounts and clock. The
+  inputs are not modified, so quote consecutive swaps from fresh account
+  state.
+- `minimumOutputAmount` and `feeLimit` are not applied.
+- Throws as `client.pool.quotePartialFill` and `quoteExactIn` (pure).
+
+---
+
 ### tickArraysForSwap
 
 Selects the initialized tick arrays a swap traverses, in the order the swap
@@ -2809,6 +3114,7 @@ args: {
   poolState: PoolBitmapState; // The Pool account, or its tickCurrentId, tickSpacing, tickArrayBitmap, isBitmapExtensionInitialized
   extensionState?: BitmapExtensionState | null; // The bitmap extension account; required when the pool has one
   swapForY: boolean; // Swap direction
+  tickIdLimit?: number | null; // swapPartialFill limit; the selection ends at the array holding it
   maxTickArrays?: number; // Arrays to return; default 3
   programId?: PublicKey; // Default DLMM_PRO_PROGRAM_ID
 }
@@ -2826,7 +3132,8 @@ pool has a bitmap extension, which the swap then needs as
 
 - Throws `BitmapExtensionAccountIsNotProvided` when the pool has an
   extension and `extensionState` is missing, and `InvalidParameters` for a
-  `maxTickArrays` below 1.
+  `maxTickArrays` below 1 or a `tickIdLimit` outside
+  `MIN_TICK_ID..=MAX_TICK_ID`.
 
 ---
 
@@ -3940,6 +4247,49 @@ const withReward = isSupportExtension(
 
 ---
 
+### isActionEnabled
+
+**Function**
+
+```typescript
+isActionEnabled(circuitBreaker, action): boolean
+```
+
+**Parameters**
+
+```typescript
+circuitBreaker: CircuitBreaker | null; // fetchCircuitBreaker
+action: ActionGroup; // Group of instructions to test
+```
+
+**Returns**
+
+Whether the circuit breaker leaves `action` enabled. `null` enables every
+action.
+
+| `ActionGroup`        | Instructions                                                                                                                                                |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Swap`               | `swap`, `swapPartialFill`                                                                                                                                   |
+| `AddLiquidity`       | `openPosition`, `expandPosition`, `addLiquidity`, `addLiquidityByWeight`, `addLiquidityImbalance`                                                           |
+| `RemoveLiquidity`    | `removeLiquidity`, `removeLiquidityByBps`                                                                                                                   |
+| `OpenLimitOrder`     | `openLimitOrder`                                                                                                                                            |
+| `CloseLimitOrder`    | `cancelLimitOrder`, `closeLimitOrder`                                                                                                                       |
+| `ClaimFee`           | `claimFee`, `claimProtocolFee2`, `claimPartnerFee`                                                                                                          |
+| `ClaimReward`        | `claimReward`                                                                                                                                               |
+| `PositionManagement` | `closePosition`, `removePosition`, `lockPermanentPosition`, `lockVestingPosition`, `updatePositionDelegatePermission`, `updateLimitOrderDelegatePermission` |
+| `RewardManagement`   | `initializeReward`, `setRewardEmission`, `withdrawIneligibleRewards`, `updateRewardAuthority`                                                               |
+| `CreatePool`         | `initializePoolWithStaticConfig`, `initializePoolWithDynamicConfig`, `initializeLaunchPool`                                                                 |
+| `Maintenance`        | `initializeTickArray`, `initializeTickBitmapExtension`, `increaseOracleLength`, `refreshFeesAndRewards`                                                     |
+
+**Example**
+
+```typescript
+const circuitBreaker = await client.state.fetchCircuitBreaker();
+const canSwap = isActionEnabled(circuitBreaker, ActionGroup.Swap);
+```
+
+---
+
 ### Raw Account Decoders
 
 These decode the variable tail of raw account data, for example from an
@@ -4522,7 +4872,7 @@ class PoolError extends Error {
 enum PoolErrorCode {
   MathOverflow = 6000,
   // ...
-  InvalidLayoutVersion = 6050,
+  UnexpectedCircuitBreakerState = 6055,
 }
 ```
 
@@ -4551,25 +4901,26 @@ PoolErrorCode[6020]; // "NotConsumingFullAmountIn"
 
 ### Enums
 
-| Enum                               | Values                                                                                                                  |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `BaseFeeMode`                      | `Fixed`, `TimeSchedulerLinear`, `TimeSchedulerExponential`, `MarketCapSchedulerLinear`, `MarketCapSchedulerExponential` |
-| `CollectFeeMode`                   | `OutputToken` (fee in the output token), `OnlyY` (fee always in token Y)                                                |
-| `ActivationType`                   | `Slot`, `Timestamp`                                                                                                     |
-| `ActivationMode`                   | `Open`, `BondingCurve`, `TimeBased`                                                                                     |
-| `PoolType`                         | `Static`, `Dynamic`, `LaunchPool`                                                                                       |
-| `PoolExtension`                    | `LiquidityMining`, `ActivationAccess`                                                                                   |
-| `PoolStatus`                       | `Swap`, `AddLiquidity`: bits of `poolState.poolStatus`; a set bit disables the action                                   |
-| `TokenProgramFlags`                | `TokenProgram`, `TokenProgram2022`                                                                                      |
-| `StrategyType`                     | `Spot`, `Curve`, `BidAsk`, `Custom`, `Wave`                                                                             |
-| `LiquidityLayout`                  | `Vertical`, `Horizontal`                                                                                                |
-| `LiquiditySide`                    | `Bid`, `Ask`, `Active`                                                                                                  |
-| `Rounding`                         | `Up`, `Down`                                                                                                            |
-| `PositionDelegatePermission`       | `AddLiquidity`, `RemoveLiquidity`, `ClaimFee`, `ClaimReward`, `UpdatePositionRange`                                     |
-| `LimitOrderDelegatePermission`     | `CancelLimitOrder`                                                                                                      |
-| `DynamicConfigPermission`          | `CreatePoolWithoutMintValidation`                                                                                       |
-| `OperatorPermission`               | `CreateConfigKey`, `RemoveConfigKey`, `SetPoolStatus`, `InitializeReward`, `UpdateRewardAuthority`, `UpdatePartnerFee`  |
-| `AccessRegistryOperatorPermission` | `CreateTokenBadge`, `CloseTokenBadge`                                                                                   |
+| Enum                               | Values                                                                                                                                                                                                                                                   |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BaseFeeMode`                      | `Fixed`, `TimeSchedulerLinear`, `TimeSchedulerExponential`, `MarketCapSchedulerLinear`, `MarketCapSchedulerExponential`                                                                                                                                  |
+| `CollectFeeMode`                   | `OutputToken` (fee in the output token), `OnlyY` (fee always in token Y)                                                                                                                                                                                 |
+| `ActivationType`                   | `Slot`, `Timestamp`                                                                                                                                                                                                                                      |
+| `ActivationMode`                   | `Open`, `BondingCurve`, `TimeBased`                                                                                                                                                                                                                      |
+| `PoolType`                         | `Static`, `Dynamic`, `LaunchPool`                                                                                                                                                                                                                        |
+| `PoolExtension`                    | `LiquidityMining`, `ActivationAccess`                                                                                                                                                                                                                    |
+| `PoolStatus`                       | `Swap`, `AddLiquidity`: bits of `poolState.poolStatus`; a set bit disables the action                                                                                                                                                                    |
+| `TokenProgramFlags`                | `TokenProgram`, `TokenProgram2022`                                                                                                                                                                                                                       |
+| `StrategyType`                     | `Spot`, `Curve`, `BidAsk`, `Custom`, `Wave`                                                                                                                                                                                                              |
+| `LiquidityLayout`                  | `Vertical`, `Horizontal`                                                                                                                                                                                                                                 |
+| `LiquiditySide`                    | `Bid`, `Ask`, `Active`                                                                                                                                                                                                                                   |
+| `Rounding`                         | `Up`, `Down`                                                                                                                                                                                                                                             |
+| `PositionDelegatePermission`       | `AddLiquidity`, `RemoveLiquidity`, `ClaimFee`, `ClaimReward`, `UpdatePositionRange`                                                                                                                                                                      |
+| `LimitOrderDelegatePermission`     | `CancelLimitOrder`                                                                                                                                                                                                                                       |
+| `DynamicConfigPermission`          | `CreatePoolWithoutMintValidation`                                                                                                                                                                                                                        |
+| `OperatorPermission`               | `CreateConfigKey`, `RemoveConfigKey`, `SetPoolStatus`, `InitializeReward`, `UpdateRewardAuthority`, `UpdatePartnerFee`, `CircuitBreaker`                                                                                                                 |
+| `ActionGroup`                      | `Swap`, `AddLiquidity`, `RemoveLiquidity`, `OpenLimitOrder`, `CloseLimitOrder`, `ClaimFee`, `ClaimReward`, `PositionManagement`, `RewardManagement`, `CreatePool`, `Maintenance`: bits of `CircuitBreaker.disabledActions`; a set bit disables the group |
+| `AccessRegistryOperatorPermission` | `CreateTokenBadge`, `CloseTokenBadge`                                                                                                                                                                                                                    |
 
 Values are numbered from 0 in the order listed.
 
@@ -4596,9 +4947,9 @@ Values are numbered from 0 in the order listed.
 | `MAX_REWARD_DURATION`                 | 31,536,000 s (`BN`)                             |
 | `MAX_REWARD_START_DELAY`              | 2,592,000 s (`BN`)                              |
 | `MAX_VESTING_DURATION`                | 315,360,000 s (`BN`)                            |
-| `MAX_VESTING_DURATION_SLOT`           | 1,261,440,000 slots (`BN`)                      |
-| `MAX_TIME_BUFFER` / `MAX_SLOT_BUFFER` | 2,592,000 s / 10,368,000 slots                  |
-| `MS_PER_SLOT`                         | 250 ms                                          |
+| `MAX_VESTING_DURATION_SLOT`           | 1,576,800,000 slots (`BN`)                      |
+| `MAX_TIME_BUFFER` / `MAX_SLOT_BUFFER` | 2,592,000 s / 12,960,000 slots                  |
+| `MS_PER_SLOT`                         | 200 ms                                          |
 | `MAX_OBSERVATION_LENGTH`              | 500                                             |
 | `MAX_REFERENCE_AGE`                   | 3,600 s (`BN`)                                  |
 | `DYNAMIC_FEE_FILTER_PERIOD`           | 10 s                                            |
@@ -4637,4 +4988,4 @@ import {
 The JSON files are also published as `@meteora-ag/dlmm-pro-sdk/idl/dlmm-pro`
 and `@meteora-ag/dlmm-pro-sdk/idl/access-registry`. Account and instruction
 types derived from the IDL, such as `Pool`, `TickRange`, and
-`SwapParameters`, are exported from the package root.
+`SwapExactInParameters`, are exported from the package root.
