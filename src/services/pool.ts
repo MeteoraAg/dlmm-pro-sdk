@@ -21,15 +21,24 @@ import {
   validatePoolInitializationWithCollectFeeMode,
 } from "../helpers";
 import { tickIdFromSqrtPrice } from "../math";
-import { assertNonZeroU16, assertU64 } from "../helpers/validation";
+import {
+  assertNonZeroU16,
+  assertOptionalU16,
+  assertTickIdLimit,
+  assertU64,
+} from "../helpers/validation";
 import {
   quoteExactIn,
+  quotePartialFill,
   tickArraysForSwap,
+  type QuoteExactInParams,
   type QuoteExactInResult,
+  type QuotePartialFillResult,
 } from "../quote";
 import type {
   InitializePoolWithDynamicParameters,
-  SwapParameters,
+  SwapExactInParameters,
+  SwapPartialFillParameters,
 } from "../types";
 import { DlmmProProgram } from "./program";
 
@@ -60,12 +69,27 @@ export type QuoteExactInRequest = {
   maxTickArrays?: number;
 };
 
-export type QuoteExactInResponse = {
-  quote: QuoteExactInResult;
+export type QuotePartialFillRequest = QuoteExactInRequest & {
+  /**
+   * Tick id the price must not move past, in `MIN_TICK_ID..=MAX_TICK_ID`.
+   * `null` fills as far as the tick arrays reach.
+   */
+  tickIdLimit: number | null;
+};
+
+type QuotedSwapAccounts = {
   /** Tick arrays to pass to the swap instruction, already in traversal order. */
   tickArrays: PublicKey[];
   /** Bitmap extension account to pass to the swap instruction, when needed. */
   tickArrayBitmapExtension: PublicKey | null;
+};
+
+export type QuoteExactInResponse = QuotedSwapAccounts & {
+  quote: QuoteExactInResult;
+};
+
+export type QuotePartialFillResponse = QuotedSwapAccounts & {
+  quote: QuotePartialFillResult;
 };
 
 export type SwapParams = {
@@ -78,9 +102,9 @@ export type SwapParams = {
   userTokenOut?: PublicKey;
   user: PublicKey;
   swapForY: boolean;
-  /** In the program's traversal order — take these from `quoteExactIn`. */
+  /** In the program's traversal order — take these from the quote. */
   tickArrays: PublicKey[];
-  parameters: SwapParameters;
+  parameters: SwapExactInParameters;
   tokenXProgram?: PublicKey;
   tokenYProgram?: PublicKey;
   /** Defaults to the extension when the pool has one. */
@@ -89,6 +113,10 @@ export type SwapParams = {
   transferHookX?: AccountMeta[];
   transferHookY?: AccountMeta[];
   transferHookReferral?: AccountMeta[];
+};
+
+export type SwapPartialFillParams = Omit<SwapParams, "parameters"> & {
+  parameters: SwapPartialFillParameters;
 };
 
 type InitializePoolAccountParams = {
@@ -149,12 +177,36 @@ export type InitializeLaunchPoolParams = {
 
 export class PoolService extends DlmmProProgram {
   /**
-   * A result with `amountLeft` greater than zero is a partial fill; `swap`
-   * reverts on that input. Pass accounts you already have to `quoteExactIn`.
+   * `swap` reverts when the quote's `amountLeft` is greater than zero;
+   * `swapPartialFill` fills what it can. Pass accounts you already have to
+   * `quoteExactIn`.
    */
   async quoteExactIn(
     params: QuoteExactInRequest,
   ): Promise<QuoteExactInResponse> {
+    const { quoteParams, ...accounts } = await this.fetchQuoteParams(params);
+    return { quote: quoteExactIn(quoteParams), ...accounts };
+  }
+
+  /** Pass accounts you already have to `quotePartialFill`. */
+  async quotePartialFill(
+    params: QuotePartialFillRequest,
+  ): Promise<QuotePartialFillResponse> {
+    const { tickIdLimit } = params;
+    const { quoteParams, ...accounts } = await this.fetchQuoteParams(
+      params,
+      tickIdLimit,
+    );
+    return {
+      quote: quotePartialFill({ ...quoteParams, tickIdLimit }),
+      ...accounts,
+    };
+  }
+
+  private async fetchQuoteParams(
+    params: QuoteExactInRequest,
+    tickIdLimit?: number | null,
+  ): Promise<QuotedSwapAccounts & { quoteParams: QuoteExactInParams }> {
     const { swapForY } = params;
     const { pool, extensions } = await this.state.fetchPoolWithExtensions(
       params.pool,
@@ -172,6 +224,7 @@ export class PoolService extends DlmmProProgram {
       poolState: pool,
       extensionState,
       swapForY,
+      tickIdLimit,
       maxTickArrays: params.maxTickArrays,
       programId: this.programId,
     });
@@ -193,7 +246,7 @@ export class PoolService extends DlmmProProgram {
     ]);
 
     return {
-      quote: quoteExactIn({
+      quoteParams: {
         poolAddress: params.pool,
         pool,
         poolActivation: extensions.activation ?? null,
@@ -212,7 +265,7 @@ export class PoolService extends DlmmProProgram {
         epoch: clock.epoch,
         inputMint,
         outputMint,
-      }),
+      },
       tickArrays: selection.tickArrays,
       tickArrayBitmapExtension: selection.requiresBitmapExtension
         ? extensionAddress
@@ -437,11 +490,7 @@ export class PoolService extends DlmmProProgram {
    * `amountLeft` is zero.
    */
   async swap(params: SwapParams): Promise<{ tx: Transaction }> {
-    assertU64(params.parameters.inputAmount, "inputAmount");
-    assertU64(params.parameters.minimumOutputAmount, "minimumOutputAmount");
-    if (params.parameters.inputAmount.isZero()) {
-      throw PoolError.amountIsZero();
-    }
+    this.assertSwapAmounts(params.parameters);
     const resolved = await this.resolveSwapAccounts(params);
     const tx = await this.program.methods
       .swap(params.parameters, resolved.remainingAccountsInfo)
@@ -455,7 +504,59 @@ export class PoolService extends DlmmProProgram {
     return { tx };
   }
 
-  private async resolveSwapAccounts(params: SwapParams) {
+  /**
+   * Swaps as much of `parameters.inputAmount` as the supplied `tickArrays`
+   * fill without moving the price past `parameters.tickIdLimit`, and takes
+   * only that from the user. The price ends on the limit's tick only when
+   * every tick array with liquidity up to it is supplied, so read
+   * `tickCurrentId` before placing a limit order there. `parameters.feeLimit`
+   * applies only when some input is filled.
+   */
+  async swapPartialFill(
+    params: SwapPartialFillParams,
+  ): Promise<{ tx: Transaction }> {
+    const { parameters } = params;
+    const { feeLimit } = parameters;
+    this.assertSwapAmounts(parameters);
+    assertTickIdLimit(parameters.tickIdLimit);
+    assertOptionalU16(
+      feeLimit.maxTransferFeeInputMintBps,
+      "feeLimit.maxTransferFeeInputMintBps",
+    );
+    assertOptionalU16(
+      feeLimit.maxTransferFeeOutputMintBps,
+      "feeLimit.maxTransferFeeOutputMintBps",
+    );
+    if (feeLimit.maxTradingFeeNumerator !== null) {
+      assertU64(
+        feeLimit.maxTradingFeeNumerator,
+        "feeLimit.maxTradingFeeNumerator",
+      );
+    }
+    const resolved = await this.resolveSwapAccounts(params);
+    const tx = await this.program.methods
+      .swapPartialFill(parameters, resolved.remainingAccountsInfo)
+      .accountsPartial(resolved.accounts)
+      .remainingAccounts(resolved.remainingAccounts)
+      .preInstructions(resolved.preInstructions)
+      .postInstructions(resolved.postInstructions)
+      .transaction();
+
+    tx.feePayer = params.user;
+    return { tx };
+  }
+
+  private assertSwapAmounts(parameters: SwapExactInParameters): void {
+    assertU64(parameters.inputAmount, "inputAmount");
+    assertU64(parameters.minimumOutputAmount, "minimumOutputAmount");
+    if (parameters.inputAmount.isZero()) {
+      throw PoolError.amountIsZero();
+    }
+  }
+
+  private async resolveSwapAccounts(
+    params: SwapParams | SwapPartialFillParams,
+  ) {
     const poolAuthority = derivePoolAuthority(this.programId);
     const reserveX = deriveReserve(
       params.tokenXMint,

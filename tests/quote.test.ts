@@ -5,6 +5,7 @@ import {
   unpackMint,
 } from "@solana/spl-token";
 import { Keypair, PublicKey } from "@solana/web3.js";
+import type { TransactionMetadata } from "litesvm";
 import { describe, expect, it } from "vitest";
 import {
   AccessRegistryOperatorPermission,
@@ -16,6 +17,7 @@ import {
   encodePoolExtensions,
   encodeTimeSchedulerBaseFeeData,
   getLiquidityFromAmounts,
+  getSqrtPriceFromTickId,
   liquidityBitmap,
   openActivationParameters,
   PoolErrorCode,
@@ -23,11 +25,12 @@ import {
   quoteExactIn,
   tickArraysForSwap,
   timeBasedActivationParameters,
+  type FeeLimit,
   type QuoteExactInParams,
   type QuoteExactInResult,
+  type QuotePartialFillResult,
   type QuoteTickArray,
 } from "../src";
-import type { LiteSVM } from "litesvm";
 import {
   createAccessRegistryOperator,
   createAndFundWallet,
@@ -46,12 +49,14 @@ import {
   initializeSVM,
   mintSplTokenTo,
   nextConfigIndex,
+  openFundedPosition,
   openPosition,
   seedCrossArrayLiquidity,
   sendTransaction,
   sendTransactionExpectingError,
   SQRT_PRICE_ONE,
   warpToTime,
+  type LiteSVM,
   type Market,
 } from "./helpers";
 
@@ -212,6 +217,228 @@ async function assertQuoteMatchesExecution(
     expect(quote.hostFee.toString()).toBe("0");
   }
   return quote;
+}
+
+/**
+ * A pool whose token X is a Token-2022 mint with a 1% transfer fee, seeded
+ * over `CROSS_ARRAY_RANGES`.
+ */
+async function initializeTransferFeePool(
+  svm: LiteSVM,
+  client: DlmmProClient,
+  market: Market,
+): Promise<{ feeMarket: Market; pool: PublicKey }> {
+  const tokenXMint = createToken2022Mint(svm, market.payer, [
+    {
+      type: ExtensionType.TransferFeeConfig,
+      transferFeeBasisPoints: 100,
+      maximumFee: 1_000_000_000n,
+    },
+  ]);
+
+  const lpTokenX = mintSplTokenTo(
+    svm,
+    market.payer,
+    tokenXMint,
+    market.lpOwner.publicKey,
+    TOKEN_2022_PROGRAM_ID,
+  );
+  const swapperTokenX = mintSplTokenTo(
+    svm,
+    market.payer,
+    tokenXMint,
+    market.swapper.publicKey,
+    TOKEN_2022_PROGRAM_ID,
+  );
+
+  const feeMarket = {
+    ...market,
+    tokenXMint,
+    swapperTokenX,
+  };
+  const pool = await initializeStaticPool(svm, client, feeMarket);
+
+  // Seed with explicit liquidity so the transfer-fee-included deposit
+  // amounts stay within the max bounds.
+  const opened = await openPosition(svm, client, {
+    pool,
+    owner: market.lpOwner.publicKey,
+    payer: market.payer,
+    tickRanges: CROSS_ARRAY_RANGES,
+  });
+  const poolState = await client.state.fetchPool(pool);
+  const liquidities = [
+    getLiquidityFromAmounts({
+      maxTokenX: new BN(10_000),
+      maxTokenY: new BN(10_000),
+      tickLowerId: CROSS_ARRAY_RANGES[0].tickLowerId,
+      tickUpperId: CROSS_ARRAY_RANGES[0].tickUpperId,
+      tickCurrentId: poolState.tickCurrentId,
+      currentSqrtPrice: poolState.sqrtPrice,
+    }),
+    getLiquidityFromAmounts({
+      maxTokenX: new BN(0),
+      maxTokenY: new BN(200_000),
+      tickLowerId: CROSS_ARRAY_RANGES[1].tickLowerId,
+      tickUpperId: CROSS_ARRAY_RANGES[1].tickUpperId,
+      tickCurrentId: poolState.tickCurrentId,
+      currentSqrtPrice: poolState.sqrtPrice,
+    }),
+  ];
+  const { tx: addTx } = await client.position.addLiquidity({
+    pool,
+    nftMint: opened.nftMint,
+    owner: market.lpOwner.publicKey,
+    signer: market.lpOwner.publicKey,
+    tokenXMint,
+    tokenYMint: market.tokenYMint,
+    userTokenX: lpTokenX,
+    userTokenY: market.lpTokenY,
+    tickRanges: CROSS_ARRAY_RANGES,
+    tickArrayBitmapExtension: null,
+    parameters: {
+      // headroom for the 1% transfer fee on the X deposit
+      maxAmountX: new BN(11_000),
+      maxAmountY: new BN(210_000),
+      expectedLayoutVersion: null,
+      bitmap: liquidityBitmap([0, 1]),
+      liquidities,
+    },
+  });
+  sendTransaction(svm, addTx, [market.lpOwner]);
+  return { feeMarket, pool };
+}
+
+/** A pool collecting fees in token Y only, seeded over `CROSS_ARRAY_RANGES`. */
+async function initializeOnlyYPool(
+  svm: LiteSVM,
+  client: DlmmProClient,
+  market: Market,
+): Promise<PublicKey> {
+  // A non-whitelisted quote mint needs a token badge for OnlyY.
+  const registryOperator = createAndFundWallet(svm);
+  await createAccessRegistryOperator(
+    svm,
+    client.connection,
+    market.admin,
+    registryOperator.publicKey,
+    [AccessRegistryOperatorPermission.CreateTokenBadge],
+  );
+  const tokenBadgeY = await createTokenBadge(svm, client.connection, {
+    tokenMint: market.tokenYMint,
+    signer: registryOperator,
+    payer: market.payer,
+  });
+  const configArgs = defaultStaticConfigArgs();
+  configArgs.collectFeeMode = CollectFeeMode.OnlyY;
+  const pool = await initializeStaticPool(svm, client, market, {
+    configArgs,
+    tokenBadgeY,
+  });
+  await seedCrossArrayLiquidity(svm, client, market, pool);
+  return pool;
+}
+
+const NO_FEE_LIMIT: FeeLimit = {
+  maxTransferFeeInputMintBps: null,
+  maxTransferFeeOutputMintBps: null,
+  maxTradingFeeNumerator: null,
+};
+
+/**
+ * Quote, `swapPartialFill`, and compare the user's transfers and the pool's
+ * price state against the quote.
+ */
+async function executeQuotedPartialFill(
+  svm: LiteSVM,
+  client: DlmmProClient,
+  market: Market,
+  pool: PublicKey,
+  fill: {
+    inputAmount: BN;
+    swapForY: boolean;
+    tickIdLimit: number | null;
+    maxTickArrays?: number;
+  },
+): Promise<{ quote: QuotePartialFillResult; meta: TransactionMetadata }> {
+  const { inputAmount, swapForY, tickIdLimit } = fill;
+  const { quote, tickArrays, tickArrayBitmapExtension } =
+    await client.pool.quotePartialFill({
+      pool,
+      swapper: market.swapper.publicKey,
+      ...fill,
+    });
+
+  const [inAccount, outAccount] = swapForY
+    ? [market.swapperTokenX, market.swapperTokenY]
+    : [market.swapperTokenY, market.swapperTokenX];
+  const inBefore = getTokenAmount(svm, inAccount);
+  const outBefore = getTokenAmount(svm, outAccount);
+
+  const { tx } = await client.pool.swapPartialFill({
+    pool,
+    tokenXMint: market.tokenXMint,
+    tokenYMint: market.tokenYMint,
+    userTokenIn: inAccount,
+    userTokenOut: outAccount,
+    user: market.swapper.publicKey,
+    swapForY,
+    parameters: {
+      inputAmount,
+      minimumOutputAmount: quote.transferFeeExcludedOutAmount,
+      tickIdLimit,
+      feeLimit: NO_FEE_LIMIT,
+    },
+    tickArrays,
+    tickArrayBitmapExtension,
+  });
+  const meta = sendTransaction(svm, tx, [market.swapper]);
+  const poolAfter = await client.state.fetchPool(pool);
+
+  expect({
+    paid: inBefore.sub(getTokenAmount(svm, inAccount)).toString(),
+    received: getTokenAmount(svm, outAccount).sub(outBefore).toString(),
+    sqrtPrice: poolAfter.sqrtPrice.toString(),
+    tickCurrentId: poolAfter.tickCurrentId,
+    liquidity: poolAfter.liquidity.toString(),
+  }).toEqual({
+    paid: quote.amountIn.toString(),
+    received: quote.transferFeeExcludedOutAmount.toString(),
+    sqrtPrice: quote.nextSqrtPrice.toString(),
+    tickCurrentId: quote.nextTickId,
+    liquidity: quote.nextLiquidity.toString(),
+  });
+  return { quote, meta };
+}
+
+function expectSwapEvent(
+  meta: TransactionMetadata,
+  quote: QuotePartialFillResult,
+): void {
+  const event = findEvent(meta, "evtSwap");
+  expect({
+    amountIn: event.amountIn.toString(),
+    amountLeft: event.amountLeft.toString(),
+    amountOut: event.amountOut.toString(),
+    transferFeeIn: event.transferFeeIn.toString(),
+    transferFeeOut: event.transferFeeOut.toString(),
+    mmFee: event.mmFee.toString(),
+    protocolFee: event.protocolFee.toString(),
+    limitOrderFee: event.limitOrderFee.toString(),
+    hostFee: event.hostFee.toString(),
+    partnerFee: event.partnerFee.toString(),
+  }).toEqual({
+    amountIn: quote.amountIn.toString(),
+    amountLeft: quote.amountLeft.toString(),
+    amountOut: quote.transferFeeExcludedOutAmount.toString(),
+    transferFeeIn: quote.transferFeeIn.toString(),
+    transferFeeOut: quote.transferFeeOut.toString(),
+    mmFee: quote.mmFee.toString(),
+    protocolFee: quote.protocolFee.toString(),
+    limitOrderFee: quote.limitOrderFee.toString(),
+    hostFee: quote.hostFee.toString(),
+    partnerFee: quote.partnerFee.toString(),
+  });
 }
 
 describe("quoteExactIn matches on-chain swap", () => {
@@ -437,28 +664,7 @@ describe("quoteExactIn matches on-chain swap", () => {
     const svm = initializeSVM();
     const client = new DlmmProClient(createSvmConnection(svm));
     const market = await createFundedMarket({ svm, client });
-
-    // A non-whitelisted quote mint needs a token badge for OnlyY.
-    const registryOperator = createAndFundWallet(svm);
-    await createAccessRegistryOperator(
-      svm,
-      client.connection,
-      market.admin,
-      registryOperator.publicKey,
-      [AccessRegistryOperatorPermission.CreateTokenBadge],
-    );
-    const tokenBadgeY = await createTokenBadge(svm, client.connection, {
-      tokenMint: market.tokenYMint,
-      signer: registryOperator,
-      payer: market.payer,
-    });
-    const configArgs = defaultStaticConfigArgs();
-    configArgs.collectFeeMode = CollectFeeMode.OnlyY;
-    const pool = await initializeStaticPool(svm, client, market, {
-      configArgs,
-      tokenBadgeY,
-    });
-    await seedCrossArrayLiquidity(svm, client, market, pool);
+    const pool = await initializeOnlyYPool(svm, client, market);
 
     // X -> Y takes the fee from the Y output, Y -> X from the Y input.
     await assertQuoteMatchesExecution(
@@ -484,85 +690,11 @@ describe("quoteExactIn matches on-chain swap", () => {
     const client = new DlmmProClient(createSvmConnection(svm));
     const market = await createFundedMarket({ svm, client });
 
-    // token X: token-2022 mint with a 1% transfer fee
-    const tokenXMint = createToken2022Mint(svm, market.payer, [
-      {
-        type: ExtensionType.TransferFeeConfig,
-        transferFeeBasisPoints: 100,
-        maximumFee: 1_000_000_000n,
-      },
-    ]);
-
-    const lpTokenX = mintSplTokenTo(
+    const { feeMarket, pool } = await initializeTransferFeePool(
       svm,
-      market.payer,
-      tokenXMint,
-      market.lpOwner.publicKey,
-      TOKEN_2022_PROGRAM_ID,
+      client,
+      market,
     );
-    const swapperTokenX = mintSplTokenTo(
-      svm,
-      market.payer,
-      tokenXMint,
-      market.swapper.publicKey,
-      TOKEN_2022_PROGRAM_ID,
-    );
-
-    const feeMarket = {
-      ...market,
-      tokenXMint,
-      swapperTokenX,
-    };
-    const pool = await initializeStaticPool(svm, client, feeMarket);
-
-    // Seed with explicit liquidity so the transfer-fee-included deposit
-    // amounts stay within the max bounds.
-    const opened = await openPosition(svm, client, {
-      pool,
-      owner: market.lpOwner.publicKey,
-      payer: market.payer,
-      tickRanges: CROSS_ARRAY_RANGES,
-    });
-    const poolState = await client.state.fetchPool(pool);
-    const liquidities = [
-      getLiquidityFromAmounts({
-        maxTokenX: new BN(10_000),
-        maxTokenY: new BN(10_000),
-        tickLowerId: CROSS_ARRAY_RANGES[0].tickLowerId,
-        tickUpperId: CROSS_ARRAY_RANGES[0].tickUpperId,
-        tickCurrentId: poolState.tickCurrentId,
-        currentSqrtPrice: poolState.sqrtPrice,
-      }),
-      getLiquidityFromAmounts({
-        maxTokenX: new BN(0),
-        maxTokenY: new BN(200_000),
-        tickLowerId: CROSS_ARRAY_RANGES[1].tickLowerId,
-        tickUpperId: CROSS_ARRAY_RANGES[1].tickUpperId,
-        tickCurrentId: poolState.tickCurrentId,
-        currentSqrtPrice: poolState.sqrtPrice,
-      }),
-    ];
-    const { tx: addTx } = await client.position.addLiquidity({
-      pool,
-      nftMint: opened.nftMint,
-      owner: market.lpOwner.publicKey,
-      signer: market.lpOwner.publicKey,
-      tokenXMint,
-      tokenYMint: market.tokenYMint,
-      userTokenX: lpTokenX,
-      userTokenY: market.lpTokenY,
-      tickRanges: CROSS_ARRAY_RANGES,
-      tickArrayBitmapExtension: null,
-      parameters: {
-        // headroom for the 1% transfer fee on the X deposit
-        maxAmountX: new BN(11_000),
-        maxAmountY: new BN(210_000),
-        expectedLayoutVersion: null,
-        bitmap: liquidityBitmap([0, 1]),
-        liquidities,
-      },
-    });
-    sendTransaction(svm, addTx, [market.lpOwner]);
 
     // X -> Y: transfer fee reduces the pool-side input
     await assertQuoteMatchesExecution(
@@ -582,6 +714,38 @@ describe("quoteExactIn matches on-chain swap", () => {
       new BN(30_000),
       false,
     );
+  });
+
+  it("rejects an input the transfer fee takes whole", async () => {
+    const svm = initializeSVM();
+    const client = new DlmmProClient(createSvmConnection(svm));
+    const market = await createFundedMarket({ svm, client });
+    const { feeMarket, pool } = await initializeTransferFeePool(
+      svm,
+      client,
+      market,
+    );
+
+    // The 1% fee rounds up to the single unit sent.
+    const inputAmount = new BN(1);
+    await expect(
+      client.pool.quoteExactIn({ pool, inputAmount, swapForY: true }),
+    ).rejects.toMatchObject({ code: PoolErrorCode.AmountIsZero });
+
+    const poolState = await client.state.fetchPool(pool);
+    const { tx } = await client.pool.swap({
+      pool,
+      tokenXMint: feeMarket.tokenXMint,
+      tokenYMint: feeMarket.tokenYMint,
+      userTokenIn: feeMarket.swapperTokenX,
+      userTokenOut: feeMarket.swapperTokenY,
+      user: feeMarket.swapper.publicKey,
+      swapForY: true,
+      parameters: { inputAmount, minimumOutputAmount: new BN(0) },
+      tickArrays: tickArraysForSwap({ pool, poolState, swapForY: true })
+        .tickArrays,
+    });
+    sendTransactionExpectingError(svm, tx, [feeMarket.swapper], "AmountIsZero");
   });
 
   it("on a liquidity-mining pool", async () => {
@@ -789,5 +953,269 @@ describe("quoteExactIn matches on-chain swap", () => {
     expect(afterPeriod.mmFee.toString()).not.toBe(
       atCliff.quote.mmFee.toString(),
     );
+  });
+});
+
+describe("quotePartialFill matches on-chain swapPartialFill", () => {
+  const surplus = new BN(100_000_000);
+
+  async function seededPool(): Promise<{
+    svm: LiteSVM;
+    client: DlmmProClient;
+    market: Market;
+    pool: PublicKey;
+  }> {
+    const svm = initializeSVM();
+    const client = new DlmmProClient(createSvmConnection(svm));
+    const market = await createFundedMarket({ svm, client });
+    const pool = await initializeStaticPool(svm, client, market);
+    await seedCrossArrayLiquidity(svm, client, market, pool);
+    return { svm, client, market, pool };
+  }
+
+  it("up to a limit on an initialized tick", async () => {
+    const { svm, client, market, pool } = await seededPool();
+    const tickIdLimit = CROSS_ARRAY_RANGES[0].tickLowerId;
+
+    const { quote, meta } = await executeQuotedPartialFill(
+      svm,
+      client,
+      market,
+      pool,
+      { inputAmount: surplus, swapForY: true, tickIdLimit },
+    );
+    expectSwapEvent(meta, quote);
+    expect(quote.amountLeft.gtn(0)).toBe(true);
+    expect(quote.nextSqrtPrice.toString()).toBe(
+      getSqrtPriceFromTickId(tickIdLimit).toString(),
+    );
+    expect(quote.nextTickId).toBe(tickIdLimit - 1);
+  });
+
+  it("up to a limit between initialized ticks in both directions", async () => {
+    const { svm, client, market, pool } = await seededPool();
+    const { liquidity } = await client.state.fetchPool(pool);
+
+    const sold = await executeQuotedPartialFill(svm, client, market, pool, {
+      inputAmount: surplus,
+      swapForY: true,
+      tickIdLimit: -50,
+    });
+    expectSwapEvent(sold.meta, sold.quote);
+    expect(sold.quote.amountLeft.gtn(0)).toBe(true);
+    expect({
+      sqrtPrice: sold.quote.nextSqrtPrice.toString(),
+      tickId: sold.quote.nextTickId,
+      liquidity: sold.quote.nextLiquidity.toString(),
+    }).toEqual({
+      sqrtPrice: getSqrtPriceFromTickId(-50).toString(),
+      tickId: -51,
+      liquidity: liquidity.toString(),
+    });
+
+    const bought = await executeQuotedPartialFill(svm, client, market, pool, {
+      inputAmount: surplus,
+      swapForY: false,
+      tickIdLimit: 50,
+    });
+    expectSwapEvent(bought.meta, bought.quote);
+    expect(bought.quote.amountLeft.gtn(0)).toBe(true);
+    expect({
+      sqrtPrice: bought.quote.nextSqrtPrice.toString(),
+      tickId: bought.quote.nextTickId,
+      liquidity: bought.quote.nextLiquidity.toString(),
+    }).toEqual({
+      sqrtPrice: getSqrtPriceFromTickId(50).toString(),
+      tickId: 50,
+      liquidity: liquidity.toString(),
+    });
+  });
+
+  it("moving the price for free through a range without liquidity", async () => {
+    const svm = initializeSVM();
+    const client = new DlmmProClient(createSvmConnection(svm));
+    const market = await createFundedMarket({ svm, client });
+    const pool = await initializeStaticPool(svm, client, market);
+
+    for (const { swapForY, tickIdLimit, nextTickId } of [
+      { swapForY: false, tickIdLimit: 300, nextTickId: 300 },
+      { swapForY: true, tickIdLimit: -300, nextTickId: -301 },
+    ]) {
+      const { quote, meta } = await executeQuotedPartialFill(
+        svm,
+        client,
+        market,
+        pool,
+        { inputAmount: new BN(1_000), swapForY, tickIdLimit },
+      );
+      expect(quote.amountIn.toString()).toBe("0");
+      expect(quote.nextTickId).toBe(nextTickId);
+
+      // Nothing is transferred, so the program reports the move alone.
+      const event = findEvent(meta, "evtPoolUpdate");
+      expect({
+        postTickId: event.postTickId,
+        postSqrtPrice: event.postSqrtPrice.toString(),
+      }).toEqual({
+        postTickId: nextTickId,
+        postSqrtPrice: getSqrtPriceFromTickId(tickIdLimit).toString(),
+      });
+    }
+  });
+
+  it("taking no fee from the input for a move that fills nothing", async () => {
+    const svm = initializeSVM();
+    const client = new DlmmProClient(createSvmConnection(svm));
+    const market = await createFundedMarket({ svm, client });
+    const pool = await initializeOnlyYPool(svm, client, market);
+    // A single unit of Y: any fee on it would round up to all of it.
+    const unit = new BN(1);
+
+    // The price is on the limit's tick already, and only the tick id moves.
+    await executeQuotedPartialFill(svm, client, market, pool, {
+      inputAmount: surplus,
+      swapForY: true,
+      tickIdLimit: -50,
+    });
+    const flipped = await executeQuotedPartialFill(svm, client, market, pool, {
+      inputAmount: unit,
+      swapForY: false,
+      tickIdLimit: -50,
+    });
+    expect(flipped.quote.amountIn.toString()).toBe("0");
+    expect(flipped.quote.nextTickId).toBe(-50);
+
+    // Past the last initialized tick the pool has no active liquidity.
+    await executeQuotedPartialFill(svm, client, market, pool, {
+      inputAmount: surplus,
+      swapForY: false,
+      tickIdLimit: 300,
+    });
+    const moved = await executeQuotedPartialFill(svm, client, market, pool, {
+      inputAmount: unit,
+      swapForY: false,
+      tickIdLimit: 400,
+    });
+    expect(moved.quote.amountIn.toString()).toBe("0");
+    expect(moved.quote.nextTickId).toBe(400);
+  });
+
+  it("without a limit, refunding what the liquidity cannot fill", async () => {
+    const { svm, client, market, pool } = await seededPool();
+
+    const { quote, meta } = await executeQuotedPartialFill(
+      svm,
+      client,
+      market,
+      pool,
+      { inputAmount: surplus, swapForY: true, tickIdLimit: null },
+    );
+    expectSwapEvent(meta, quote);
+    expect(quote.amountLeft.gtn(0)).toBe(true);
+    expect(quote.nextLiquidity.toString()).toBe("0");
+  });
+
+  it("leaving the pool untouched once the price is at the limit", async () => {
+    const { svm, client, market, pool } = await seededPool();
+
+    const { quote, meta } = await executeQuotedPartialFill(
+      svm,
+      client,
+      market,
+      pool,
+      { inputAmount: surplus, swapForY: true, tickIdLimit: 1 },
+    );
+    expect(quote.amountLeft.toString()).toBe(surplus.toString());
+    expect(quote.consumedTickArrayIndexes).toEqual([]);
+    // No transfer and no event.
+    expect(meta.innerInstructions().flat()).toEqual([]);
+  });
+
+  it("stopping short of the limit when a tick array before it is missing", async () => {
+    const { svm, client, market, pool } = await seededPool();
+    const lastLoadedTickId = CROSS_ARRAY_RANGES[1].tickUpperId;
+
+    // Tick -200 is in the third tick array, which holds liquidity.
+    const { quote, meta } = await executeQuotedPartialFill(
+      svm,
+      client,
+      market,
+      pool,
+      {
+        inputAmount: surplus,
+        swapForY: true,
+        tickIdLimit: -200,
+        maxTickArrays: 2,
+      },
+    );
+    expectSwapEvent(meta, quote);
+    expect(quote.nextSqrtPrice.toString()).toBe(
+      getSqrtPriceFromTickId(lastLoadedTickId).toString(),
+    );
+    expect(quote.nextTickId).toBe(lastLoadedTickId - 1);
+  });
+
+  it("failing with NothingFilled when no tick ahead holds liquidity", async () => {
+    const svm = initializeSVM();
+    const client = new DlmmProClient(createSvmConnection(svm));
+    const market = await createFundedMarket({ svm, client });
+    const pool = await initializeStaticPool(svm, client, market);
+    // The current tick array holds liquidity, all of it above the price.
+    await openFundedPosition(svm, client, market, pool, [
+      { tickLowerId: 10, tickUpperId: 120 },
+    ]);
+
+    const inputAmount = new BN(1_000);
+    await expect(
+      client.pool.quotePartialFill({
+        pool,
+        inputAmount,
+        swapForY: true,
+        tickIdLimit: null,
+        swapper: market.swapper.publicKey,
+      }),
+    ).rejects.toMatchObject({ code: PoolErrorCode.NothingFilled });
+
+    const poolState = await client.state.fetchPool(pool);
+    const { tx } = await client.pool.swapPartialFill({
+      pool,
+      tokenXMint: market.tokenXMint,
+      tokenYMint: market.tokenYMint,
+      userTokenIn: market.swapperTokenX,
+      userTokenOut: market.swapperTokenY,
+      user: market.swapper.publicKey,
+      swapForY: true,
+      parameters: {
+        inputAmount,
+        minimumOutputAmount: new BN(0),
+        tickIdLimit: null,
+        feeLimit: NO_FEE_LIMIT,
+      },
+      tickArrays: tickArraysForSwap({ pool, poolState, swapForY: true })
+        .tickArrays,
+    });
+    sendTransactionExpectingError(svm, tx, [market.swapper], "NothingFilled");
+  });
+
+  it("with a token-2022 transfer fee on the refunded input", async () => {
+    const svm = initializeSVM();
+    const client = new DlmmProClient(createSvmConnection(svm));
+    const market = await createFundedMarket({ svm, client });
+    const { feeMarket, pool } = await initializeTransferFeePool(
+      svm,
+      client,
+      market,
+    );
+
+    const { quote, meta } = await executeQuotedPartialFill(
+      svm,
+      client,
+      feeMarket,
+      pool,
+      { inputAmount: surplus, swapForY: true, tickIdLimit: -50 },
+    );
+    expectSwapEvent(meta, quote);
+    expect(quote.amountLeft.gtn(0)).toBe(true);
+    expect(quote.transferFeeIn.gtn(0)).toBe(true);
   });
 });

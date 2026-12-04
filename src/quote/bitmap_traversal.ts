@@ -7,6 +7,7 @@ import {
   overflowsDefaultTickArrayBitmap,
   tickIndexFromId,
 } from "../helpers/tick_array";
+import { assertTickIdLimit } from "../helpers/validation";
 import type { BitmapExtensionState, PoolBitmapState } from "../types";
 
 const EXTENSION_BITMAP_SIZE = 6;
@@ -291,12 +292,16 @@ export function getNonZeroLiquidityNextIndex(
   return internalToExtension(pool, swapForY, fromTickIndex, extension);
 }
 
-/** Tick arrays for a swap, ordered for the program's single forward pass: descending indices when `swapForY`, ascending otherwise, starting from the current tick's array. */
+/**
+ * Tick arrays for a swap, ordered for the program's single forward pass: descending indices when `swapForY`, ascending otherwise, starting from the current tick's array.
+ * With a `tickIdLimit`, for `swapPartialFill`, the walk ends at the tick array holding it.
+ */
 export function tickArraysForSwap(args: {
   pool: PublicKey;
   poolState: PoolBitmapState;
   extensionState?: BitmapExtensionState | null;
   swapForY: boolean;
+  tickIdLimit?: number | null;
   maxTickArrays?: number;
   programId?: PublicKey;
 }): { tickArrays: PublicKey[]; requiresBitmapExtension: boolean } {
@@ -314,6 +319,13 @@ export function tickArraysForSwap(args: {
     throw PoolError.bitmapExtensionAccountIsNotProvided();
   }
 
+  const tickIdLimit = args.tickIdLimit ?? null;
+  assertTickIdLimit(tickIdLimit);
+  const lastIndex =
+    tickIdLimit === null
+      ? null
+      : tickIndexFromId(tickIdLimit, args.poolState.tickSpacing);
+
   const tickArrays: PublicKey[] = [];
   let index = getNonZeroLiquidityNextIndex(
     args.poolState,
@@ -322,6 +334,12 @@ export function tickArraysForSwap(args: {
     args.extensionState,
   );
   while (index !== null) {
+    if (
+      lastIndex !== null &&
+      (args.swapForY ? index < lastIndex : index > lastIndex)
+    ) {
+      break;
+    }
     tickArrays.push(deriveTickArray(args.pool, index, programId));
     if (tickArrays.length === maxTickArrays) {
       break;

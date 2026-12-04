@@ -8,6 +8,7 @@ import {
 import { ACCESS_REGISTRY_PROGRAM_ID } from "../constants";
 import type { DlmmProProvider } from "../dlmm_pro";
 import { createAccessRegistryProgram } from "../helpers/create_program";
+import { derivePoolAuthority } from "../helpers/pda";
 import type { AccessRegistry } from "../idl/access-registry/access_registry";
 import type { DlmmPro } from "../idl/dlmm-pro/dlmm_pro";
 import {
@@ -20,6 +21,7 @@ import {
 } from "../helpers/codec";
 import {
   PoolExtension,
+  type CircuitBreaker,
   type DecodePositionsOpts,
   type DecodeTicksOpts,
   type DecodedLimitOrderData,
@@ -195,6 +197,24 @@ export class StateService {
 
   async fetchOracle(oracleAddress: PublicKey): Promise<Oracle> {
     return this.fetchAccount(oracleAddress, "oracle");
+  }
+
+  /**
+   * The global circuit breaker, stored in the pool authority. `null` until an
+   * operator initializes it: the pool authority is a system account then.
+   */
+  async fetchCircuitBreaker(): Promise<CircuitBreaker | null> {
+    const info = await this.connection.getAccountInfo(
+      derivePoolAuthority(this.program.programId),
+      this.commitment,
+    );
+    if (!info || !info.owner.equals(this.program.programId)) {
+      return null;
+    }
+    return this.program.coder.accounts.decode<CircuitBreaker>(
+      "circuitBreaker",
+      info.data,
+    );
   }
 
   async decodePositions(

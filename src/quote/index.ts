@@ -12,8 +12,10 @@ import {
 import { PoolError } from "../errors";
 import { isSupportExtension } from "../helpers/codec";
 import { tickIndexFromId } from "../helpers/tick_array";
+import { assertTickIdLimit } from "../helpers/validation";
 import {
   calculateSharedAmounts,
+  getSqrtPriceFromTickId,
   getTotalTradingFeeNumerator,
   isDynamicFeeEnabled,
   safeAdd,
@@ -48,7 +50,10 @@ import {
   isNonZeroLiquidity,
   type SwapStepResult,
 } from "./swap_step";
-import { calculateTransferFeeExcludedAmount } from "./transfer_fee";
+import {
+  calculateTransferFeeExcludedAmount,
+  calculateTransferFeeIncludedAmount,
+} from "./transfer_fee";
 
 export { tickArraysForSwap } from "./bitmap_traversal";
 export {
@@ -101,17 +106,16 @@ export type QuoteExactInParams = {
   outputMint?: Mint | null;
 };
 
-export type QuoteExactInResult = {
-  /** Input the pool takes, after `transferFeeIn`. */
-  consumedInAmount: BN;
-  /** Input mint transfer fee on `inputAmount`, as `EvtSwap.transferFeeIn`. */
-  transferFeeIn: BN;
+export type QuotePartialFillParams = QuoteExactInParams & {
   /**
-   * Input the pool could not consume: liquidity ran out inside the provided
-   * tick arrays. The on-chain swap fails with `NotConsumingFullAmountIn`
-   * when this is non-zero.
+   * Tick id the price must not move past, in `MIN_TICK_ID..=MAX_TICK_ID`; it
+   * need not be aligned to the tick spacing. `null` fills as far as the tick
+   * arrays reach.
    */
-  amountLeft: BN;
+  tickIdLimit: number | null;
+};
+
+type QuoteOutcome = {
   /** Output the pool sends, before `transferFeeOut`. */
   outAmount: BN;
   /** Output mint transfer fee on `outAmount`, as `EvtSwap.transferFeeOut`. */
@@ -135,6 +139,31 @@ export type QuoteExactInResult = {
   consumedTickArrayIndexes: number[];
 };
 
+export type QuoteExactInResult = QuoteOutcome & {
+  /** Input the pool takes, after `transferFeeIn`. */
+  consumedInAmount: BN;
+  /** Input mint transfer fee on `inputAmount`, as `EvtSwap.transferFeeIn`. */
+  transferFeeIn: BN;
+  /**
+   * Input the pool could not consume: liquidity ran out inside the provided
+   * tick arrays. The on-chain swap fails with `NotConsumingFullAmountIn`
+   * when this is non-zero.
+   */
+  amountLeft: BN;
+};
+
+export type QuotePartialFillResult = QuoteOutcome & {
+  /**
+   * Input taken from the user, before `transferFeeIn`, as `EvtSwap.amountIn`.
+   * Zero when the swap only moves the price, or does nothing.
+   */
+  amountIn: BN;
+  /** Input mint transfer fee on `amountIn`, as `EvtSwap.transferFeeIn`. */
+  transferFeeIn: BN;
+  /** Input left with the user, as `EvtSwap.amountLeft`. */
+  amountLeft: BN;
+};
+
 type SwapFinalResult = {
   userPayAmount: BN;
   userReceiveAmount: BN;
@@ -143,6 +172,16 @@ type SwapFinalResult = {
   limitOrderFee: BN;
   protocolFeeOnMmFee: BN;
   protocolFeeOnLimitOrderFee: BN;
+};
+
+type SwapWithPoolResult = {
+  finalResult: SwapFinalResult;
+  feeSetting: FeeSetting;
+  transferFeeIn: BN;
+  sqrtPrice: BN;
+  tickId: number;
+  liquidity: BN;
+  consumedTickArrayIndexes: number[];
 };
 
 function isPoolStatusEnabled(poolStatus: number, status: PoolStatus): boolean {
@@ -313,25 +352,80 @@ function isNextTickId(
   return swapForY ? tickCurrentId >= tickId : tickCurrentId < tickId;
 }
 
+function isTickInRange(
+  swapForY: boolean,
+  tickId: number,
+  tickIdLimit: number | null,
+): boolean {
+  if (tickIdLimit === null) {
+    return true;
+  }
+  return swapForY ? tickId >= tickIdLimit : tickId <= tickIdLimit;
+}
+
 /**
- * Pure snapshot quote. When `amountLeft` is zero, the amounts match `swap`
- * for the same accounts and clock. Inputs are not updated; quote a subsequent
- * swap from fresh account state.
+ * The virtual tick at `tickIdLimit` carries no liquidity, so stepping to it is
+ * only safe once every tick array with liquidity up to the limit is loaded.
+ * That includes the array holding the limit: the bitmap does not tell where
+ * its ticks are.
  */
-export function quoteExactIn(params: QuoteExactInParams): QuoteExactInResult {
+function isLiquidityBeforeTickIdLimitLoaded(
+  pool: Pool,
+  swapForY: boolean,
+  tickIdLimit: number,
+  lastLoadedTickArrayIndex: number | undefined,
+  firstTickArrayIndex: number | null,
+  bitmapExtension: TickArrayBitmapExtension | null | undefined,
+): boolean {
+  const nextUnloadedTickArrayIndex =
+    lastLoadedTickArrayIndex === undefined
+      ? firstTickArrayIndex
+      : getNonZeroLiquidityNextIndex(
+          pool,
+          swapForY,
+          swapForY
+            ? lastLoadedTickArrayIndex - 1
+            : lastLoadedTickArrayIndex + 1,
+          bitmapExtension,
+        );
+  if (nextUnloadedTickArrayIndex === null) {
+    return true;
+  }
+  const tickIdLimitArrayIndex = tickIndexFromId(tickIdLimit, pool.tickSpacing);
+  return swapForY
+    ? nextUnloadedTickArrayIndex < tickIdLimitArrayIndex
+    : nextUnloadedTickArrayIndex > tickIdLimitArrayIndex;
+}
+
+/** The program's `Tick::initialize`. */
+function initializeTick(tickId: number): DecodedTick {
+  return {
+    sqrtPrice: getSqrtPriceFromTickId(tickId),
+    liquidityNet: new BN(0),
+    liquidityGross: new BN(0),
+    feeGrowthOutsideX: new BN(0),
+    feeGrowthOutsideY: new BN(0),
+    refCount: new BN(0),
+    tickId,
+    limitOrderAskSide: 0,
+    openOrderAmount: new BN(0),
+    totalProcessingOrderAmount: new BN(0),
+    processedOrderRemainingAmount: new BN(0),
+    orderAge: new BN(0),
+    fulfilledOrderAmountX: new BN(0),
+    fulfilledOrderAmountY: new BN(0),
+    limitOrderFeeAskSide: new BN(0),
+    limitOrderFeeBidSide: new BN(0),
+  };
+}
+
+function validateSwap(params: QuoteExactInParams): void {
   const {
     poolAddress,
     pool,
-    poolActivation,
-    tickArrays,
     bitmapExtension,
     inputAmount,
     swapForY,
-    hasReferral,
-    swapper,
-    currentSlot,
-    currentTimestamp,
-    epoch,
     inputMint,
     outputMint,
   } = params;
@@ -357,32 +451,67 @@ export function quoteExactIn(params: QuoteExactInParams): QuoteExactInResult {
     );
   }
 
+  validatePoolCanSwap(
+    pool,
+    params.poolActivation,
+    params.swapper,
+    getCurrentPoint(
+      pool.activationType,
+      params.currentSlot,
+      params.currentTimestamp,
+    ),
+  );
+}
+
+/**
+ * The program's `swap_with_pool` up to its slippage checks. `tickIdLimit` is
+ * `null` for an exact-in swap and for a partial fill without a limit.
+ */
+function swapWithPool(
+  params: QuoteExactInParams,
+  tickIdLimit: number | null,
+): SwapWithPoolResult {
+  const {
+    poolAddress,
+    pool,
+    tickArrays,
+    bitmapExtension,
+    inputAmount,
+    swapForY,
+    hasReferral,
+    currentSlot,
+    currentTimestamp,
+    epoch,
+    inputMint,
+  } = params;
+
   const currentPoint = getCurrentPoint(
     pool.activationType,
     currentSlot,
     currentTimestamp,
   );
-  validatePoolCanSwap(pool, poolActivation, swapper, currentPoint);
-
   const feeSetting = getFeeSetting(pool, swapForY, hasReferral);
 
   const { amount: transferFeeExcludedInputAmount, transferFee: transferFeeIn } =
     calculateTransferFeeExcludedAmount(inputMint, epoch, inputAmount);
+  if (transferFeeExcludedInputAmount.isZero()) {
+    throw PoolError.amountIsZero();
+  }
 
-  let currentTickIndex = tickIndexFromId(pool.tickCurrentId, pool.tickSpacing);
-  const firstIndex = getNonZeroLiquidityNextIndex(
+  const firstTickArrayIndex = getNonZeroLiquidityNextIndex(
     pool,
     swapForY,
-    currentTickIndex,
+    tickIndexFromId(pool.tickCurrentId, pool.tickSpacing),
     bitmapExtension,
   );
-  if (firstIndex === null) {
+  // Without liquidity in the swap direction, only a move to tickIdLimit is left.
+  if (firstTickArrayIndex === null && tickIdLimit === null) {
     throw PoolError.liquidityIsZero();
   }
-  currentTickIndex = firstIndex;
 
   const traversal: { tickIndex: number; ticks: DecodedTick[] }[] = [];
-  for (let i = 0; i < tickArrays.length; i++) {
+  let currentTickIndex = firstTickArrayIndex;
+  for (let i = 0; i < tickArrays.length && currentTickIndex !== null; i++) {
     const tickArray = tickArrays[i];
     if (tickArray.tickIndex !== currentTickIndex) {
       continue;
@@ -400,17 +529,12 @@ export function quoteExactIn(params: QuoteExactInParams): QuoteExactInResult {
       break;
     }
 
-    const nextFrom = swapForY ? currentTickIndex - 1 : currentTickIndex + 1;
-    const nextIndex = getNonZeroLiquidityNextIndex(
+    currentTickIndex = getNonZeroLiquidityNextIndex(
       pool,
       swapForY,
-      nextFrom,
+      swapForY ? currentTickIndex - 1 : currentTickIndex + 1,
       bitmapExtension,
     );
-    if (nextIndex === null) {
-      break;
-    }
-    currentTickIndex = nextIndex;
   }
 
   const finalResult: SwapFinalResult = {
@@ -464,10 +588,10 @@ export function quoteExactIn(params: QuoteExactInParams): QuoteExactInResult {
   const cachedTickCurrentId = pool.tickCurrentId;
   const consumedTickArrayIndexes: number[] = [];
 
-  const swapWithTick = (tick: DecodedTick): boolean => {
+  const swapWithTick = (tick: DecodedTick, feeNumerator: BN): boolean => {
     const step = getSwapResultExactIn(
       tick,
-      tradingFeeNumerator,
+      feeNumerator,
       finalResult.amountLeft,
       feeSetting,
       swapForY,
@@ -519,28 +643,66 @@ export function quoteExactIn(params: QuoteExactInParams): QuoteExactInResult {
       if (!isNextTickId(swapForY, tick.tickId, cachedTickCurrentId)) {
         continue;
       }
+      if (!isTickInRange(swapForY, tick.tickId, tickIdLimit)) {
+        break outer;
+      }
       if (!isNonZeroLiquidity(tick)) {
         continue;
       }
-      if (swapWithTick(tick)) {
+      if (swapWithTick(tick, tradingFeeNumerator)) {
         break outer;
       }
     }
   }
 
-  const sharing = getProtocolFeeSharingResult(finalResult, feeSetting);
+  // The loop only stops on initialized ticks, so a virtual tick carries the
+  // price the rest of the way to tickIdLimit.
+  if (
+    tickIdLimit !== null &&
+    !finalResult.amountLeft.isZero() &&
+    isNextTickId(swapForY, tickIdLimit, currentTickId) &&
+    isLiquidityBeforeTickIdLimitLoaded(
+      pool,
+      swapForY,
+      tickIdLimit,
+      traversal[traversal.length - 1]?.tickIndex,
+      firstTickArrayIndex,
+      bitmapExtension,
+    )
+  ) {
+    const limitTick = initializeTick(tickIdLimit);
+    // Moving the price without active liquidity is free. A fee on the input
+    // would otherwise round up to the whole remainder and be charged.
+    const isFreeMove =
+      currentLiquidity.isZero() || currentSqrtPrice.eq(limitTick.sqrtPrice);
+    swapWithTick(limitTick, isFreeMove ? new BN(0) : tradingFeeNumerator);
+  }
 
+  return {
+    finalResult,
+    feeSetting,
+    transferFeeIn,
+    sqrtPrice: currentSqrtPrice,
+    tickId: currentTickId,
+    liquidity: currentLiquidity,
+    consumedTickArrayIndexes,
+  };
+}
+
+function quoteOutcome(
+  params: QuoteExactInParams,
+  swap: SwapWithPoolResult,
+): QuoteOutcome {
+  const { finalResult, feeSetting } = swap;
+  const sharing = getProtocolFeeSharingResult(finalResult, feeSetting);
   const { amount: transferFeeExcludedOutAmount, transferFee: transferFeeOut } =
     calculateTransferFeeExcludedAmount(
-      outputMint,
-      epoch,
+      params.outputMint,
+      params.epoch,
       finalResult.userReceiveAmount,
     );
 
   return {
-    consumedInAmount: finalResult.userPayAmount,
-    transferFeeIn,
-    amountLeft: finalResult.amountLeft,
     outAmount: finalResult.userReceiveAmount,
     transferFeeOut,
     transferFeeExcludedOutAmount,
@@ -550,9 +712,89 @@ export function quoteExactIn(params: QuoteExactInParams): QuoteExactInResult {
     hostFee: sharing.hostFee,
     partnerFee: sharing.partnerFee,
     feesOnTokenX: feeSetting.feesOnTokenX,
-    nextSqrtPrice: currentSqrtPrice,
-    nextTickId: currentTickId,
-    nextLiquidity: currentLiquidity,
-    consumedTickArrayIndexes,
+    nextSqrtPrice: swap.sqrtPrice,
+    nextTickId: swap.tickId,
+    nextLiquidity: swap.liquidity,
+    consumedTickArrayIndexes: swap.consumedTickArrayIndexes,
+  };
+}
+
+/**
+ * Pure snapshot quote. When `amountLeft` is zero, the amounts match `swap`
+ * for the same accounts and clock. Inputs are not updated; quote a subsequent
+ * swap from fresh account state.
+ */
+export function quoteExactIn(params: QuoteExactInParams): QuoteExactInResult {
+  validateSwap(params);
+  const swap = swapWithPool(params, null);
+
+  return {
+    consumedInAmount: swap.finalResult.userPayAmount,
+    transferFeeIn: swap.transferFeeIn,
+    amountLeft: swap.finalResult.amountLeft,
+    ...quoteOutcome(params, swap),
+  };
+}
+
+/**
+ * Pure snapshot quote of `swapPartialFill` for the same accounts and clock.
+ * Without a `tickIdLimit` it throws `NothingFilled` where the program does.
+ * Inputs are not updated; quote a subsequent swap from fresh account state.
+ */
+export function quotePartialFill(
+  params: QuotePartialFillParams,
+): QuotePartialFillResult {
+  const { pool, inputAmount, swapForY, tickIdLimit } = params;
+  assertTickIdLimit(tickIdLimit);
+  validateSwap(params);
+
+  // The price already reached tickIdLimit: the program leaves the pool as is.
+  if (
+    tickIdLimit !== null &&
+    !isNextTickId(swapForY, tickIdLimit, pool.tickCurrentId)
+  ) {
+    return {
+      amountIn: new BN(0),
+      transferFeeIn: new BN(0),
+      amountLeft: inputAmount.clone(),
+      outAmount: new BN(0),
+      transferFeeOut: new BN(0),
+      transferFeeExcludedOutAmount: new BN(0),
+      mmFee: new BN(0),
+      limitOrderFee: new BN(0),
+      protocolFee: new BN(0),
+      hostFee: new BN(0),
+      partnerFee: new BN(0),
+      feesOnTokenX: getFeeSetting(pool, swapForY, params.hasReferral)
+        .feesOnTokenX,
+      nextSqrtPrice: pool.sqrtPrice.clone(),
+      nextTickId: pool.tickCurrentId,
+      nextLiquidity: pool.liquidity.clone(),
+      consumedTickArrayIndexes: [],
+    };
+  }
+
+  const swap = swapWithPool(params, tickIdLimit);
+  const { userPayAmount } = swap.finalResult;
+  if (tickIdLimit === null && userPayAmount.isZero()) {
+    throw PoolError.nothingFilled();
+  }
+
+  let amountIn = inputAmount.clone();
+  let transferFeeIn = swap.transferFeeIn;
+  if (!swap.finalResult.amountLeft.isZero()) {
+    ({ amount: amountIn, transferFee: transferFeeIn } =
+      calculateTransferFeeIncludedAmount(
+        params.inputMint,
+        params.epoch,
+        userPayAmount,
+      ));
+  }
+
+  return {
+    amountIn,
+    transferFeeIn,
+    amountLeft: safeSub(inputAmount, amountIn, U64_MAX),
+    ...quoteOutcome(params, swap),
   };
 }

@@ -1,5 +1,5 @@
 import { Connection, PublicKey, type FetchFn } from "@solana/web3.js";
-import type { LiteSVM } from "litesvm";
+import type { LiteSVM } from "./litesvm";
 
 type JsonRpcRequest = {
   jsonrpc: "2.0";
@@ -30,7 +30,7 @@ function encodeAccount(svm: LiteSVM, address: string) {
     owner: account.owner.toBase58(),
     data: [data.toString("base64"), "base64"],
     executable: account.executable,
-    rentEpoch: account.rentEpoch,
+    rentEpoch: 0,
     space: data.length,
   };
 }

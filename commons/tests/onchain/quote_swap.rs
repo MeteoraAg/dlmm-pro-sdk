@@ -253,7 +253,7 @@ fn quote_exact_in_rejects_accounts_of_another_pool() {
     let state_a = load_pool(&market, pool_a);
     let state_b = load_pool(&market, pool_b);
     let arrays_of = |pool, state: &DynamicPool| -> Vec<DynamicTickArray> {
-        tick_arrays_for_swap(pool, &state.pool, None, true, 3)
+        tick_arrays_for_swap(pool, &state.pool, None, true, 3, None)
             .unwrap()
             .iter()
             .map(|address| {
@@ -297,4 +297,181 @@ fn quote_exact_in_rejects_accounts_of_another_pool() {
         try_quote(&arrays_a, Some(&extension)).unwrap_err(),
         PoolError::InvalidAccount.into()
     );
+}
+
+// seed_ranges(0) initializes ticks -256, -128, -120 and 120. Liquidity covers
+// [-120, 120) and [-256, -128), leaving [-128, -120) empty.
+fn partial_fill_pool(market: &mut Market, initial_tick: i32) -> Pubkey {
+    let pool = initialize_static_pool(market, None, get_sqrt_price_from_tick_id(initial_tick));
+    seed_liquidity(market, pool, &seed_ranges(0), None, &SEED_DEPOSITS);
+    pool
+}
+
+#[test]
+fn quote_partial_fill_stops_at_an_initialized_tick_limit() {
+    let mut market = create_funded_market();
+    let pool = partial_fill_pool(&mut market, 0);
+
+    let (quote, event) =
+        assert_partial_fill_matches_execution(&mut market, pool, 30_000, true, Some(-120));
+    let PartialFillEvent::Swap(event) = event else {
+        panic!("expected EvtSwap");
+    };
+    assert!(event.amount_left > 0);
+    assert_eq!(quote.next_sqrt_price, get_sqrt_price_from_tick_id(-120));
+}
+
+#[test]
+fn quote_partial_fill_steps_to_a_limit_between_initialized_ticks() {
+    let mut market = create_funded_market();
+    let pool = partial_fill_pool(&mut market, 0);
+
+    for (swap_for_y, limit) in [(true, -60), (false, 60)] {
+        let (quote, event) = assert_partial_fill_matches_execution(
+            &mut market,
+            pool,
+            30_000,
+            swap_for_y,
+            Some(limit),
+        );
+        let PartialFillEvent::Swap(event) = event else {
+            panic!("expected EvtSwap");
+        };
+        assert!(event.amount_left > 0);
+        assert_eq!(quote.next_sqrt_price, get_sqrt_price_from_tick_id(limit));
+    }
+}
+
+#[test]
+fn quote_partial_fill_moves_the_price_through_a_range_without_liquidity() {
+    let mut market = create_funded_market();
+    let pool = partial_fill_pool(&mut market, -125);
+
+    for (swap_for_y, limit) in [(true, -126), (false, -122)] {
+        let (quote, event) = assert_partial_fill_matches_execution(
+            &mut market,
+            pool,
+            1_000,
+            swap_for_y,
+            Some(limit),
+        );
+        assert!(matches!(event, PartialFillEvent::PoolUpdate));
+        assert_eq!(quote.amount_left, 1_000);
+        assert_eq!(quote.next_sqrt_price, get_sqrt_price_from_tick_id(limit));
+    }
+}
+
+#[test]
+fn quote_partial_fill_without_limit_refunds_what_the_liquidity_cannot_fill() {
+    let mut market = create_funded_market();
+    let pool = partial_fill_pool(&mut market, 0);
+
+    let (quote, event) =
+        assert_partial_fill_matches_execution(&mut market, pool, 100_000_000, true, None);
+    let PartialFillEvent::Swap(event) = event else {
+        panic!("expected EvtSwap");
+    };
+    assert!(event.amount_left > 0 && event.amount_in > 0);
+    assert_eq!(quote.next_liquidity, 0);
+}
+
+#[test]
+fn quote_partial_fill_is_a_no_op_once_the_limit_is_reached() {
+    let mut market = create_funded_market();
+    let pool = partial_fill_pool(&mut market, 0);
+
+    let (quote, event) =
+        assert_partial_fill_matches_execution(&mut market, pool, 1_000, true, Some(1));
+    assert!(matches!(event, PartialFillEvent::None));
+    assert_eq!(quote.amount_left, 1_000);
+    assert_eq!(quote.out_amount, 0);
+}
+
+#[test]
+fn quote_partial_fill_without_limit_fails_when_nothing_is_filled() {
+    let mut market = create_funded_market();
+    let pool = partial_fill_pool(&mut market, -125);
+
+    // Only the first tick array is supplied: the swap crosses the tick that
+    // opens the liquidity but has no array left to fill from.
+    let quoted = try_quote_partial_fill(&market, pool, 1_000, false, None, 1);
+    assert_eq!(quoted.err().unwrap(), PoolError::NothingFilled.into());
+
+    let arrays =
+        tick_arrays_for_swap(pool, &load_pool(&market, pool).pool, None, false, 1, None).unwrap();
+    let logs = try_execute_swap_partial_fill(&mut market, pool, 1_000, false, None, &arrays, None)
+        .expect_err("swap was expected to fail")
+        .meta
+        .logs;
+    assert!(
+        logs.iter().any(|log| log.contains("NothingFilled")),
+        "expected NothingFilled, got {logs:#?}"
+    );
+}
+
+#[test]
+fn quote_partial_fill_reports_the_transfer_fee_on_the_refunded_input() {
+    let mut market = create_funded_market_with_transfer_fee_x();
+    let pool = partial_fill_pool(&mut market, 0);
+
+    let (_, event) =
+        assert_partial_fill_matches_execution(&mut market, pool, 30_000, true, Some(-120));
+    let PartialFillEvent::Swap(event) = event else {
+        panic!("expected EvtSwap");
+    };
+    assert!(event.amount_left > 0 && event.transfer_fee_in > 0);
+}
+
+#[test]
+fn quote_partial_fill_takes_no_fee_from_the_input_for_a_move_that_fills_nothing() {
+    let mut market = create_funded_market();
+    let pool = initialize_static_pool_with_options(
+        &mut market,
+        None,
+        SQRT_PRICE_ONE,
+        CollectFeeMode::OnlyY,
+        0,
+    );
+    seed_liquidity(&mut market, pool, &seed_ranges(0), None, &SEED_DEPOSITS);
+
+    // Both moves send a single unit of Y: any fee on it would round up to all of it.
+
+    // The price is on the limit's tick already, and only the tick id moves.
+    assert_partial_fill_matches_execution(&mut market, pool, 30_000, true, Some(-50));
+    let (flipped, _) =
+        assert_partial_fill_matches_execution(&mut market, pool, 1, false, Some(-50));
+    assert_eq!((flipped.amount_in, flipped.next_tick_id), (0, -50));
+
+    // Past the last initialized tick the pool has no active liquidity.
+    assert_partial_fill_matches_execution(&mut market, pool, 100_000_000, false, Some(300));
+    let (moved, _) = assert_partial_fill_matches_execution(&mut market, pool, 1, false, Some(400));
+    assert_eq!((moved.amount_in, moved.next_tick_id), (0, 400));
+}
+
+#[test]
+fn quote_partial_fill_stops_short_of_a_limit_whose_tick_array_is_missing() {
+    let mut market = create_funded_market();
+    let pool = partial_fill_pool(&mut market, 0);
+
+    // Tick -200 is in the third tick array, which holds liquidity.
+    let QuoteInputs {
+        quote, tick_arrays, ..
+    } = try_quote_partial_fill(&market, pool, 100_000_000, true, Some(-200), 2).unwrap();
+    try_execute_swap_partial_fill(
+        &mut market,
+        pool,
+        100_000_000,
+        true,
+        Some(-200),
+        &tick_arrays,
+        None,
+    )
+    .expect("swap_partial_fill succeeds");
+
+    let pool_after = load_pool(&market, pool).pool;
+    assert_eq!(
+        (pool_after.sqrt_price, pool_after.tick_current_id),
+        (quote.next_sqrt_price, quote.next_tick_id)
+    );
+    assert_eq!(quote.next_sqrt_price, get_sqrt_price_from_tick_id(-128));
 }

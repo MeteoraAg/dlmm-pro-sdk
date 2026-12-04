@@ -2,7 +2,14 @@ import { BN } from "@coral-xyz/anchor";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { PublicKey, Transaction } from "@solana/web3.js";
 import { beforeAll, describe, expect, it } from "vitest";
-import { DlmmProClient, PoolErrorCode } from "../src";
+import {
+  DlmmProClient,
+  MAX_TICK_ID,
+  MIN_TICK_ID,
+  PoolErrorCode,
+  type SwapPartialFillParameters,
+} from "../src";
+import { U64_MAX } from "../src/math";
 import {
   accountExists,
   big,
@@ -17,6 +24,7 @@ import {
   seedCrossArrayLiquidity,
   seedPoolLiquidity,
   sendTransaction,
+  sendTransactionExpectingError,
   type Market,
 } from "./helpers";
 
@@ -146,5 +154,88 @@ describe("swap", () => {
         tickArrays: [],
       }),
     ).rejects.toMatchObject({ code: PoolErrorCode.InvalidParameters });
+  });
+
+  describe("swapPartialFill", () => {
+    const parameters: SwapPartialFillParameters = {
+      inputAmount,
+      minimumOutputAmount: new BN(0),
+      tickIdLimit: null,
+      feeLimit: {
+        maxTransferFeeInputMintBps: null,
+        maxTransferFeeOutputMintBps: null,
+        maxTradingFeeNumerator: null,
+      },
+    };
+    const swapPartialFill = (
+      target: PublicKey,
+      overrides: Partial<SwapPartialFillParameters>,
+      tickArrays: PublicKey[] = [],
+    ) =>
+      client.pool.swapPartialFill({
+        pool: target,
+        tokenXMint: market.tokenXMint,
+        tokenYMint: market.tokenYMint,
+        userTokenIn: market.swapperTokenY,
+        userTokenOut: market.swapperTokenX,
+        user: market.swapper.publicKey,
+        swapForY: false,
+        parameters: { ...parameters, ...overrides },
+        tickArrays,
+      });
+
+    it("rejects parameters outside the instruction's ranges", async () => {
+      const { feeLimit } = parameters;
+      for (const overrides of [
+        { tickIdLimit: MIN_TICK_ID - 1 },
+        { tickIdLimit: MAX_TICK_ID + 1 },
+        { tickIdLimit: 0.5 },
+        { feeLimit: { ...feeLimit, maxTransferFeeInputMintBps: 0x1_0000 } },
+        { feeLimit: { ...feeLimit, maxTransferFeeOutputMintBps: -1 } },
+        { feeLimit: { ...feeLimit, maxTradingFeeNumerator: U64_MAX.addn(1) } },
+      ]) {
+        await expect(swapPartialFill(pool, overrides)).rejects.toMatchObject({
+          code: PoolErrorCode.InvalidParameters,
+        });
+      }
+    });
+
+    it("passes the fee limit to the program", async () => {
+      const limited = await initializeStaticPool(svm, client, market);
+      await seedPoolLiquidity(svm, client, market, limited);
+      const { tickArrays } = await client.pool.quotePartialFill({
+        pool: limited,
+        inputAmount,
+        swapForY: false,
+        tickIdLimit: null,
+      });
+      // The pool charges its fixed base fee of 1_000_000.
+      const withTradingFeeLimit = (maxTradingFeeNumerator: number) =>
+        swapPartialFill(
+          limited,
+          {
+            feeLimit: {
+              maxTransferFeeInputMintBps: 0,
+              maxTransferFeeOutputMintBps: 0,
+              maxTradingFeeNumerator: new BN(maxTradingFeeNumerator),
+            },
+          },
+          tickArrays,
+        );
+
+      sendTransactionExpectingError(
+        svm,
+        (await withTradingFeeLimit(999_999)).tx,
+        [market.swapper],
+        "ExceededSlippage",
+      );
+      const yBefore = getTokenAmount(svm, market.swapperTokenY);
+      sendTransaction(svm, (await withTradingFeeLimit(1_000_000)).tx, [
+        market.swapper,
+      ]);
+      expect(
+        yBefore.sub(getTokenAmount(svm, market.swapperTokenY)).toString(),
+      ).toBe(inputAmount.toString());
+    });
   });
 });

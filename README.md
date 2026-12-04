@@ -151,10 +151,11 @@ dlmm-pro-commons = { git = "https://github.com/MeteoraAg/dlmm-pro-sdk" }
 It provides the `declare_program!(dlmm_pro)` types and instruction structs,
 PDAs and constants, parsers for the accounts with a dynamic tail
 (`DynamicPool`, `DynamicTickArray`, `DynamicOracle`, `DynamicLimitOrder`,
-`DynamicPositionArray`), `quote_exact_in` with `tick_arrays_for_swap`,
-Token-2022 transfer-fee and transfer-hook helpers, and `claimable_fees` and
-`claimable_rewards`. `AccountDeserialize` on the `declare_program!` account
-types panics on accounts with a dynamic tail; use the `Dynamic*` parsers.
+`DynamicPositionArray`), `quote_exact_in` and `quote_partial_fill` with
+`tick_arrays_for_swap`, Token-2022 transfer-fee and transfer-hook helpers,
+and `claimable_fees` and `claimable_rewards`. `AccountDeserialize` on the
+`declare_program!` account types panics on accounts with a dynamic tail; use
+the `Dynamic*` parsers.
 
 ```rust
 use dlmm_pro_commons::*;
@@ -167,7 +168,7 @@ let extension = if pool_state.pool.is_bitmap_extension_initialized() {
     None
 };
 let tick_arrays =
-    tick_arrays_for_swap(pool, &pool_state.pool, extension.as_ref(), swap_for_y, 3)?;
+    tick_arrays_for_swap(pool, &pool_state.pool, extension.as_ref(), swap_for_y, 3, None)?;
 // Fetch and parse the tick arrays and both mints, then:
 let quote = quote_exact_in(QuoteExactInParams { /* pool address, parsed accounts, mint data, clock */ })?;
 ```

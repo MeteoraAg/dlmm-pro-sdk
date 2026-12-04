@@ -1,5 +1,10 @@
 import BN from "bn.js";
-import { MAX_BASIS_POINT, MAX_TICK_SPACING } from "../constants";
+import {
+  MAX_BASIS_POINT,
+  MAX_TICK_ID,
+  MAX_TICK_SPACING,
+  MIN_TICK_ID,
+} from "../constants";
 import { PoolError } from "../errors";
 import {
   I32_MAX,
@@ -17,6 +22,17 @@ export function assertTickSpacing(tickSpacing: number): void {
   if (!isIntegerIn(tickSpacing, 1, MAX_TICK_SPACING)) {
     throw PoolError.invalidParameters(
       "tickSpacing must be an integer in 1..=MAX_TICK_SPACING",
+    );
+  }
+}
+
+export function assertTickIdLimit(tickIdLimit: number | null): void {
+  if (
+    tickIdLimit !== null &&
+    !isIntegerIn(tickIdLimit, MIN_TICK_ID, MAX_TICK_ID)
+  ) {
+    throw PoolError.invalidParameters(
+      "tickIdLimit must be an integer in MIN_TICK_ID..=MAX_TICK_ID",
     );
   }
 }
