@@ -27,14 +27,27 @@ pub fn tick_arrays_for_tick_ids(
 /// Up to `max_tick_arrays` tick arrays holding liquidity, in the order `swap`
 /// traverses them from the current tick: descending indices when
 /// `swap_for_y`, ascending otherwise. Once the pool's bitmap extension is
-/// initialized, pass it here and to `swap`.
+/// initialized, pass it here and to `swap`. With a `tick_id_limit`, for
+/// `swap_partial_fill`, the walk ends at the tick array holding it.
 pub fn tick_arrays_for_swap(
     pool_address: Pubkey,
     pool: &Pool,
     extension: Option<&TickArrayBitmapExtension>,
     swap_for_y: bool,
     max_tick_arrays: usize,
+    tick_id_limit: Option<i32>,
 ) -> Result<Vec<Pubkey>> {
+    if let Some(tick_id_limit) = tick_id_limit {
+        require!(
+            (MIN_TICK_ID..=MAX_TICK_ID).contains(&tick_id_limit),
+            PoolError::InvalidParameters
+        );
+    }
+    let limit_index = tick_id_limit
+        .map(|tick_id_limit| {
+            TickArray::get_tick_index_from_tick_id(tick_id_limit, pool.tick_spacing)
+        })
+        .transpose()?;
     let mut tick_arrays = vec![];
     let mut from_index =
         TickArray::get_tick_index_from_tick_id(pool.tick_current_id, pool.tick_spacing)?;
@@ -44,6 +57,15 @@ pub fn tick_arrays_for_swap(
         else {
             break;
         };
+        if limit_index.is_some_and(|limit_index| {
+            if swap_for_y {
+                index < limit_index
+            } else {
+                index > limit_index
+            }
+        }) {
+            break;
+        }
         tick_arrays.push(derive_tick_array(pool_address, index));
         from_index = if swap_for_y {
             index.safe_sub(1)?
@@ -121,11 +143,11 @@ mod tests {
         let pool = Pubkey::new_unique();
         let state = pool_state(0, 1, &[-3, -1, 0, 2]);
         assert_eq!(
-            tick_arrays_for_swap(pool, &state, None, true, 3).unwrap(),
+            tick_arrays_for_swap(pool, &state, None, true, 3, None).unwrap(),
             tick_arrays(pool, &[0, -1, -3])
         );
         assert_eq!(
-            tick_arrays_for_swap(pool, &state, None, true, 2).unwrap(),
+            tick_arrays_for_swap(pool, &state, None, true, 2, None).unwrap(),
             tick_arrays(pool, &[0, -1])
         );
     }
@@ -134,9 +156,67 @@ mod tests {
     fn orders_arrays_ascending_when_swapping_for_x() {
         let pool = Pubkey::new_unique();
         assert_eq!(
-            tick_arrays_for_swap(pool, &pool_state(0, 1, &[-3, -1, 0, 2]), None, false, 3).unwrap(),
+            tick_arrays_for_swap(
+                pool,
+                &pool_state(0, 1, &[-3, -1, 0, 2]),
+                None,
+                false,
+                3,
+                None
+            )
+            .unwrap(),
             tick_arrays(pool, &[0, 2])
         );
+    }
+
+    #[test]
+    fn ends_at_the_array_holding_the_limit_when_swapping_for_y() {
+        let pool = Pubkey::new_unique();
+        let state = pool_state(0, 1, &[-3, -1, 0, 2]);
+        for (limit, expected) in [
+            (0, &[0][..]),
+            (-1, &[0, -1]),
+            (-128, &[0, -1]),
+            (-129, &[0, -1]),
+            (-300, &[0, -1, -3]),
+        ] {
+            assert_eq!(
+                tick_arrays_for_swap(pool, &state, None, true, 3, Some(limit)).unwrap(),
+                tick_arrays(pool, expected),
+                "limit {limit}"
+            );
+        }
+    }
+
+    #[test]
+    fn ends_at_the_array_holding_the_limit_when_swapping_for_x() {
+        let pool = Pubkey::new_unique();
+        let state = pool_state(0, 1, &[-3, -1, 0, 2, 4]);
+        for (limit, expected) in [
+            (0, &[0][..]),
+            (127, &[0]),
+            (128, &[0]),
+            (256, &[0, 2]),
+            (900, &[0, 2, 4]),
+        ] {
+            assert_eq!(
+                tick_arrays_for_swap(pool, &state, None, false, 3, Some(limit)).unwrap(),
+                tick_arrays(pool, expected),
+                "limit {limit}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_a_limit_outside_the_tick_range() {
+        let state = pool_state(0, 1, &[0]);
+        for limit in [MIN_TICK_ID - 1, MAX_TICK_ID + 1] {
+            assert_eq!(
+                tick_arrays_for_swap(Pubkey::new_unique(), &state, None, true, 3, Some(limit))
+                    .unwrap_err(),
+                PoolError::InvalidParameters.into()
+            );
+        }
     }
 
     #[test]
@@ -145,11 +225,11 @@ mod tests {
         let extension = extension_state(&[-3000, -2000, -513, 512, 1100, 3000]);
         let state = with_extension(pool_state(0, 1, &[0]));
         assert_eq!(
-            tick_arrays_for_swap(pool, &state, Some(&extension), false, 10).unwrap(),
+            tick_arrays_for_swap(pool, &state, Some(&extension), false, 10, None).unwrap(),
             tick_arrays(pool, &[0, 512, 1100, 3000])
         );
         assert_eq!(
-            tick_arrays_for_swap(pool, &state, Some(&extension), true, 10).unwrap(),
+            tick_arrays_for_swap(pool, &state, Some(&extension), true, 10, None).unwrap(),
             tick_arrays(pool, &[0, -513, -2000, -3000])
         );
     }
@@ -158,7 +238,7 @@ mod tests {
     fn needs_the_extension_once_the_pool_has_one() {
         let state = with_extension(pool_state(0, 1, &[0]));
         assert_eq!(
-            tick_arrays_for_swap(Pubkey::new_unique(), &state, None, true, 3).unwrap_err(),
+            tick_arrays_for_swap(Pubkey::new_unique(), &state, None, true, 3, None).unwrap_err(),
             PoolError::BitmapExtensionAccountIsNotProvided.into()
         );
     }

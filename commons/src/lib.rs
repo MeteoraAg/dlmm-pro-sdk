@@ -9,13 +9,7 @@ pub mod error;
 pub mod extensions;
 pub mod liquidity;
 // Copied from the program's src/math; only the msg! logging is removed.
-#[allow(
-    clippy::cast_abs_to_unsigned,
-    clippy::doc_lazy_continuation,
-    clippy::let_and_return,
-    clippy::manual_range_contains,
-    clippy::unnecessary_lazy_evaluations
-)]
+#[allow(clippy::unnecessary_lazy_evaluations)]
 pub mod math;
 pub mod parse;
 pub mod pda;

@@ -77,10 +77,7 @@ pub fn get_delta_amount_y_unchecked(
 
     let result = match round {
         Rounding::Up => down_scale_ceil(prod, 64),
-        Rounding::Down => {
-            let result = prod >> 64;
-            result
-        }
+        Rounding::Down => prod >> 64,
     };
     Ok(result)
 }
@@ -197,7 +194,7 @@ fn get_next_sqrt_price_from_amount_in_y_rounding_down(
 /// From `Δx = L * (√P_upper - √P_lower) / (√P_lower * √P_upper)`:
 ///
 /// * `L = Δx * (√P_lower * √P_upper) / (√P_upper - √P_lower)`
-/// return NONE if √P_upper <= √P_lower, indicate no X side
+///   return NONE if √P_upper <= √P_lower, indicate no X side
 pub fn get_liquidity_from_amount_x(
     lower_sqrt_price: u128,
     upper_sqrt_price: u128,
@@ -231,7 +228,7 @@ pub fn get_liquidity_from_amount_x(
 /// From `Δy = L * (√P_upper - √P_lower) / 2^64`:
 ///
 /// * `L = (Δy << 64) / (√P_upper - √P_lower)`
-/// return NONE if √P_upper <= √P_lower, indicate no Y side
+///   return NONE if √P_upper <= √P_lower, indicate no Y side
 pub fn get_liquidity_from_amount_y(
     lower_sqrt_price: u128,
     upper_sqrt_price: u128,

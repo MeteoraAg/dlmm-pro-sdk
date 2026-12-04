@@ -8,7 +8,7 @@ const LOG_B_P_ERR_MARGIN_UPPER_X64: i128 = 15793534762490258745;
 // find T to satisfy: get_sqrt_price_from_tick_id(T) ≤ p < get_sqrt_price_from_tick_id(T+1)
 pub fn tick_id_from_sqrt_price(sqrt_price: u128) -> Result<i32> {
     require!(
-        sqrt_price >= MIN_SQRT_PRICE && sqrt_price <= MAX_SQRT_PRICE,
+        (MIN_SQRT_PRICE..=MAX_SQRT_PRICE).contains(&sqrt_price),
         PoolError::InvalidParameters
     );
 
