@@ -39,5 +39,11 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      - name: Clippy (solana-v4)
+        run: cargo clippy --workspace --all-targets --locked --no-default-features --features solana-v4 -- -D warnings
+
       - name: Test
         run: cargo test --workspace --locked
+
+      - name: Test (solana-v4)
+        run: cargo test --workspace --locked --no-default-features --features solana-v4

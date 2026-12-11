@@ -148,6 +148,15 @@ aggregators. It is not on crates.io; depend on it from git:
 dlmm-pro-commons = { git = "https://github.com/MeteoraAg/dlmm-pro-sdk" }
 ```
 
+It needs Anchor 1.2.1 or later and builds against the Solana 3 crates by
+default. Anchor does not compile with its `solana-v3` and `solana-v4`
+features both on, so a crate on `solana-v4` turns the default off:
+
+```toml
+[dependencies]
+dlmm-pro-commons = { git = "https://github.com/MeteoraAg/dlmm-pro-sdk", default-features = false, features = ["solana-v4"] }
+```
+
 It provides the `declare_program!(dlmm_pro)` types and instruction structs,
 PDAs and constants, parsers for the accounts with a dynamic tail
 (`DynamicPool`, `DynamicTickArray`, `DynamicOracle`, `DynamicLimitOrder`,
@@ -199,6 +208,9 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
+
+CI also runs the clippy and test commands with
+`--no-default-features --features solana-v4`.
 
 ## License
 

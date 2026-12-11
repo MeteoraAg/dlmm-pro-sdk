@@ -26,12 +26,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added `quote_partial_fill()` to quote the `swap_partial_fill` instruction of dlmm-pro 0.2.0.
 - Added `ActionGroup` and `CircuitBreaker::is_action_enabled()` to check whether the global circuit breaker leaves a group of instructions enabled.
 - Added `NothingFilled`, `InvalidRentReceiver`, `ActionDisabled`, `PoolAuthorityMustBeReadOnly` and `UnexpectedCircuitBreakerState` to `PoolError`.
+- Added the `solana-v3` and `solana-v4` features, which select the Solana crates `anchor-lang` and `anchor-spl` build against. `solana-v3` is the default; a crate on Anchor's `solana-v4` feature depends on commons with `default-features = false, features = ["solana-v4"]`.
 
 ### Changed
 
 - Pinned to dlmm-pro 0.2.0. The `declare_program!(dlmm_pro)` types follow its IDL: `swap_partial_fill`, `initialize_circuit_breaker` and `set_circuit_breaker` are new, fifteen instructions take a `pool_authority` account, `create_operator_account` and `close_operator_account` no longer take `event_authority` and `program`, and `types::SwapParameters` is now `types::SwapExactInParameters`.
 - `tick_arrays_for_swap()` takes a `tick_id_limit`, which ends the selection at the tick array holding it. Pass `None` for an exact in swap.
 - `quote_exact_in()` now returns `AmountIsZero` when the input mint's transfer fee takes the whole input, as dlmm-pro 0.2.0 does.
+- Requires `anchor-lang` and `anchor-spl` 1.2.1 or later, up from 1.0.2, for the `solana-v3` and `solana-v4` features.
 
 ## @meteora-ag/dlmm-pro-sdk [0.2.0] - [PR #30](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/30)
 

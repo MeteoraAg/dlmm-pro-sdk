@@ -12,6 +12,13 @@ unexpected_cfgs = { level = "warn", check-cfg = [
     'cfg(feature, values("idl-build", "anchor-debug"))',
 ] }
 
+# Anchor builds against the Solana 3 or the Solana 4 crates, and does not
+# compile with both.
+[features]
+default = ["solana-v3"]
+solana-v3 = ["anchor-lang/solana-v3", "anchor-spl/solana-v3"]
+solana-v4 = ["anchor-lang/solana-v4", "anchor-spl/solana-v4"]
+
 [dependencies]
 anchor-lang = { workspace = true }
 anchor-spl = { workspace = true }
@@ -22,6 +29,7 @@ num-integer = { workspace = true }
 spl-transfer-hook-interface = { workspace = true }
 
 [dev-dependencies]
+anchor-spl = { workspace = true, features = ["associated_token"] }
 litesvm = "0.18.2"
 litesvm-token = "0.18.2"
 serde_json = "1"
