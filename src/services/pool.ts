@@ -20,7 +20,7 @@ import {
   validateInitializePoolWithDynamicParameters,
   validatePoolInitializationWithCollectFeeMode,
 } from "../helpers";
-import { tickIdFromSqrtPrice } from "../math";
+import { getSqrtPriceFromTickId, tickIdFromSqrtPrice } from "../math";
 import {
   assertNonZeroU16,
   assertOptionalU16,
@@ -28,6 +28,7 @@ import {
   assertU64,
 } from "../helpers/validation";
 import {
+  calculateTransferFeeIncludedAmount,
   quoteExactIn,
   quotePartialFill,
   tickArraysForSwap,
@@ -544,6 +545,72 @@ export class PoolService extends DlmmProProgram {
 
     tx.feePayer = params.user;
     return { tx };
+  }
+
+  /**
+   * Moves the price to the sqrt price of `tickId` with a `swapPartialFill` of
+   * the least input the program takes. A range without liquidity is crossed
+   * for free and no token moves. Liquidity or a limit order on the way takes
+   * that input and the price stops there, so quote the same limit with
+   * `quotePartialFill` to see where it ends.
+   */
+  async syncPoolPrice(params: {
+    pool: PublicKey;
+    user: PublicKey;
+    /** In `MIN_TICK_ID..=MAX_TICK_ID`; need not be a multiple of the tick spacing. */
+    tickId: number;
+  }): Promise<{ tx: Transaction }> {
+    const sqrtPrice = getSqrtPriceFromTickId(params.tickId);
+    const pool = await this.state.fetchPool(params.pool);
+    // On that price already, the direction the program counts as reached
+    // leaves the pool as is.
+    const swapForY = pool.sqrtPrice.eq(sqrtPrice)
+      ? pool.tickCurrentId < params.tickId
+      : pool.sqrtPrice.gt(sqrtPrice);
+    const [extensionState, inputMint, { epoch }] = await Promise.all([
+      pool.isBitmapExtensionInitialized === 1
+        ? this.state.fetchTickArrayBitmapExtension(
+            deriveTickArrayBitmapExtension(params.pool, this.programId),
+          )
+        : null,
+      readTransferFeeMint(
+        this.connection,
+        swapForY ? pool.tokenXMint : pool.tokenYMint,
+        this.commitment,
+      ),
+      readClock(this.connection, this.commitment),
+    ]);
+    const { tickArrays } = tickArraysForSwap({
+      pool: params.pool,
+      poolState: pool,
+      extensionState,
+      swapForY,
+      tickIdLimit: params.tickId,
+      programId: this.programId,
+    });
+    return this.swapPartialFill({
+      pool: params.pool,
+      tokenXMint: pool.tokenXMint,
+      tokenYMint: pool.tokenYMint,
+      user: params.user,
+      swapForY,
+      tickArrays,
+      parameters: {
+        // One unit has to reach the pool after the input mint's transfer fee.
+        inputAmount: calculateTransferFeeIncludedAmount(
+          inputMint,
+          epoch,
+          new BN(1),
+        ).amount,
+        minimumOutputAmount: new BN(0),
+        tickIdLimit: params.tickId,
+        feeLimit: {
+          maxTransferFeeInputMintBps: null,
+          maxTransferFeeOutputMintBps: null,
+          maxTradingFeeNumerator: null,
+        },
+      },
+    });
   }
 
   private assertSwapAmounts(parameters: SwapExactInParameters): void {
