@@ -676,6 +676,33 @@ impl TickArrayBitmapExtension {
     }
 }
 
+impl CircuitBreaker {
+    /// The pool authority holds no `CircuitBreaker` until an operator
+    /// initializes it, and every action is enabled until then.
+    pub fn is_action_enabled(&self, action: ActionGroup) -> bool {
+        self.disabled_actions & (1u64 << u8::from(action)) == 0
+    }
+}
+
+#[cfg(test)]
+mod circuit_breaker_tests {
+    use super::*;
+
+    #[test]
+    fn circuit_breaker_disables_only_the_set_groups() {
+        let circuit_breaker = CircuitBreaker {
+            // The program's bits for Swap and Maintenance.
+            disabled_actions: 1 | 1 << 10,
+            ..Default::default()
+        };
+        assert!(!circuit_breaker.is_action_enabled(ActionGroup::Swap));
+        assert!(!circuit_breaker.is_action_enabled(ActionGroup::Maintenance));
+        assert!(circuit_breaker.is_action_enabled(ActionGroup::AddLiquidity));
+        assert!(circuit_breaker.is_action_enabled(ActionGroup::CreatePool));
+        assert!(CircuitBreaker::default().is_action_enabled(ActionGroup::Swap));
+    }
+}
+
 #[cfg(test)]
 mod bitmap_extension_tests {
     use super::*;

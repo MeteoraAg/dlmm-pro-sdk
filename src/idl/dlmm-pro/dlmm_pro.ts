@@ -8,7 +8,7 @@ export type DlmmPro = {
   "address": "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n",
   "metadata": {
     "name": "dlmmPro",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "spec": "0.1.0",
     "description": "Created with Anchor"
   },
@@ -33,6 +33,10 @@ export type DlmmPro = {
             "position",
             "tickArrayBitmapExtension"
           ]
+        },
+        {
+          "name": "poolAuthority",
+          "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
         },
         {
           "name": "position",
@@ -141,6 +145,10 @@ export type DlmmPro = {
           ]
         },
         {
+          "name": "poolAuthority",
+          "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+        },
+        {
           "name": "position",
           "writable": true
         },
@@ -245,6 +253,10 @@ export type DlmmPro = {
             "position",
             "tickArrayBitmapExtension"
           ]
+        },
+        {
+          "name": "poolAuthority",
+          "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
         },
         {
           "name": "position",
@@ -897,7 +909,7 @@ export type DlmmPro = {
         {
           "name": "nftMint",
           "docs": [
-            "nftMint"
+            "nft_mint"
           ],
           "writable": true,
           "relations": [
@@ -958,13 +970,8 @@ export type DlmmPro = {
         },
         {
           "name": "rentReceiver",
-          "writable": true
-        },
-        {
-          "name": "eventAuthority"
-        },
-        {
-          "name": "program"
+          "writable": true,
+          "address": "3YyYuJDv6nxq94DLioHnh6dizBDy5vjhnbipUTNU4z6r"
         }
       ],
       "args": []
@@ -985,7 +992,7 @@ export type DlmmPro = {
         {
           "name": "nftMint",
           "docs": [
-            "nftMint"
+            "nft_mint"
           ],
           "writable": true,
           "relations": [
@@ -1179,12 +1186,6 @@ export type DlmmPro = {
         {
           "name": "systemProgram",
           "address": "11111111111111111111111111111111"
-        },
-        {
-          "name": "eventAuthority"
-        },
-        {
-          "name": "program"
         }
       ],
       "args": [
@@ -1296,6 +1297,10 @@ export type DlmmPro = {
           ]
         },
         {
+          "name": "poolAuthority",
+          "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+        },
+        {
           "name": "position",
           "writable": true
         },
@@ -1372,6 +1377,10 @@ export type DlmmPro = {
       ],
       "accounts": [
         {
+          "name": "poolAuthority",
+          "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+        },
+        {
           "name": "oracle",
           "writable": true
         },
@@ -1397,6 +1406,64 @@ export type DlmmPro = {
           "type": "u16"
         }
       ]
+    },
+    {
+      "name": "initializeCircuitBreaker",
+      "discriminator": [
+        2,
+        213,
+        148,
+        179,
+        213,
+        119,
+        70,
+        142
+      ],
+      "accounts": [
+        {
+          "name": "poolAuthority",
+          "docs": [
+            "The circuit breaker is stored in the pool authority, which every swap, removal and claim",
+            "already takes. Created with every action enabled"
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "operator"
+        },
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "systemProgram",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
     },
     {
       "name": "initializeLaunchPool",
@@ -2143,6 +2210,10 @@ export type DlmmPro = {
           "name": "pool"
         },
         {
+          "name": "poolAuthority",
+          "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+        },
+        {
           "name": "tickArray",
           "writable": true,
           "pda": {
@@ -2214,6 +2285,10 @@ export type DlmmPro = {
           "writable": true
         },
         {
+          "name": "poolAuthority",
+          "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+        },
+        {
           "name": "tickArrayBitmapExtension",
           "writable": true,
           "pda": {
@@ -2268,6 +2343,10 @@ export type DlmmPro = {
           ]
         },
         {
+          "name": "poolAuthority",
+          "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+        },
+        {
           "name": "position",
           "writable": true
         },
@@ -2317,6 +2396,10 @@ export type DlmmPro = {
           "relations": [
             "position"
           ]
+        },
+        {
+          "name": "poolAuthority",
+          "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
         },
         {
           "name": "position",
@@ -2380,7 +2463,7 @@ export type DlmmPro = {
         {
           "name": "nftMint",
           "docs": [
-            "nftMint"
+            "nft_mint"
           ],
           "writable": true,
           "signer": true
@@ -2572,7 +2655,7 @@ export type DlmmPro = {
         {
           "name": "nftMint",
           "docs": [
-            "nftMint"
+            "nft_mint"
           ],
           "writable": true,
           "signer": true
@@ -2758,6 +2841,10 @@ export type DlmmPro = {
           "relations": [
             "position"
           ]
+        },
+        {
+          "name": "poolAuthority",
+          "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
         },
         {
           "name": "position",
@@ -3041,6 +3128,10 @@ export type DlmmPro = {
           ]
         },
         {
+          "name": "poolAuthority",
+          "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+        },
+        {
           "name": "position",
           "writable": true
         },
@@ -3073,6 +3164,52 @@ export type DlmmPro = {
               "name": "removePositionParameters"
             }
           }
+        }
+      ]
+    },
+    {
+      "name": "setCircuitBreaker",
+      "discriminator": [
+        135,
+        207,
+        46,
+        31,
+        152,
+        94,
+        123,
+        247
+      ],
+      "accounts": [
+        {
+          "name": "poolAuthority",
+          "docs": [
+            "The circuit breaker is stored in the pool authority"
+          ],
+          "writable": true,
+          "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+        },
+        {
+          "name": "operator"
+        },
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "eventAuthority"
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": [
+        {
+          "name": "disabledActions",
+          "type": "u64"
+        },
+        {
+          "name": "expectedNonce",
+          "type": "u64"
         }
       ]
     },
@@ -3130,6 +3267,10 @@ export type DlmmPro = {
         {
           "name": "pool",
           "writable": true
+        },
+        {
+          "name": "poolAuthority",
+          "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
         },
         {
           "name": "rewardVault",
@@ -3281,7 +3422,123 @@ export type DlmmPro = {
           "name": "parameters",
           "type": {
             "defined": {
-              "name": "swapParameters"
+              "name": "swapExactInParameters"
+            }
+          }
+        },
+        {
+          "name": "remainingAccountsInfo",
+          "type": {
+            "defined": {
+              "name": "remainingAccountsInfo"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "swapPartialFill",
+      "discriminator": [
+        139,
+        73,
+        134,
+        66,
+        95,
+        129,
+        56,
+        200
+      ],
+      "accounts": [
+        {
+          "name": "pool",
+          "writable": true,
+          "relations": [
+            "tickArrayBitmapExtension",
+            "oracle"
+          ]
+        },
+        {
+          "name": "poolAuthority",
+          "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+        },
+        {
+          "name": "tickArrayBitmapExtension",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "reserveX",
+          "writable": true,
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "reserveY",
+          "writable": true,
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "userTokenIn",
+          "writable": true
+        },
+        {
+          "name": "userTokenOut",
+          "writable": true
+        },
+        {
+          "name": "referral",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "tokenXMint",
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "tokenYMint",
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "oracle",
+          "docs": [
+            "oracle account"
+          ],
+          "writable": true
+        },
+        {
+          "name": "user",
+          "signer": true
+        },
+        {
+          "name": "tokenXProgram"
+        },
+        {
+          "name": "tokenYProgram"
+        },
+        {
+          "name": "memoProgram",
+          "address": "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"
+        },
+        {
+          "name": "eventAuthority"
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": [
+        {
+          "name": "parameters",
+          "type": {
+            "defined": {
+              "name": "swapPartialFillParameters"
             }
           }
         },
@@ -3308,6 +3565,10 @@ export type DlmmPro = {
         22
       ],
       "accounts": [
+        {
+          "name": "poolAuthority",
+          "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+        },
         {
           "name": "limitOrder",
           "writable": true
@@ -3388,6 +3649,10 @@ export type DlmmPro = {
       ],
       "accounts": [
         {
+          "name": "poolAuthority",
+          "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+        },
+        {
           "name": "position",
           "writable": true
         },
@@ -3431,6 +3696,10 @@ export type DlmmPro = {
         {
           "name": "pool",
           "writable": true
+        },
+        {
+          "name": "poolAuthority",
+          "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
         },
         {
           "name": "signer",
@@ -3534,6 +3803,19 @@ export type DlmmPro = {
     }
   ],
   "accounts": [
+    {
+      "name": "circuitBreaker",
+      "discriminator": [
+        123,
+        141,
+        226,
+        182,
+        3,
+        205,
+        19,
+        253
+      ]
+    },
     {
       "name": "dynamicConfig",
       "discriminator": [
@@ -3927,6 +4209,19 @@ export type DlmmPro = {
       ]
     },
     {
+      "name": "evtPoolUpdate",
+      "discriminator": [
+        19,
+        121,
+        132,
+        0,
+        53,
+        43,
+        8,
+        53
+      ]
+    },
+    {
       "name": "evtRemoveLiquidity",
       "discriminator": [
         87,
@@ -3950,6 +4245,19 @@ export type DlmmPro = {
         176,
         181,
         123
+      ]
+    },
+    {
+      "name": "evtSetCircuitBreaker",
+      "discriminator": [
+        6,
+        170,
+        54,
+        175,
+        225,
+        190,
+        250,
+        7
       ]
     },
     {
@@ -4312,6 +4620,31 @@ export type DlmmPro = {
       "code": 6050,
       "name": "invalidLayoutVersion",
       "msg": "Position layout version mismatch"
+    },
+    {
+      "code": 6051,
+      "name": "nothingFilled",
+      "msg": "Swap partial fill without tick id limit filled nothing"
+    },
+    {
+      "code": 6052,
+      "name": "invalidRentReceiver",
+      "msg": "Rent receiver must be the admin"
+    },
+    {
+      "code": 6053,
+      "name": "actionDisabled",
+      "msg": "Action is disabled by the circuit breaker"
+    },
+    {
+      "code": 6054,
+      "name": "poolAuthorityMustBeReadOnly",
+      "msg": "Pool authority must be read-only"
+    },
+    {
+      "code": 6055,
+      "name": "unexpectedCircuitBreakerState",
+      "msg": "Circuit breaker changed since the transaction was built"
     }
   ],
   "types": [
@@ -4527,6 +4860,47 @@ export type DlmmPro = {
           {
             "name": "minAmountY",
             "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "circuitBreaker",
+      "docs": [
+        "Global circuit breaker, stored in the pool authority ([crate::const_pool_authority::ID]). Every",
+        "user endpoint checks it, admin and operator endpoints don't."
+      ],
+      "serialization": "bytemuck",
+      "repr": {
+        "kind": "c"
+      },
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "disabledActions",
+            "docs": [
+              "Bitmask of disabled [ActionGroup]s, a set bit disables the group. Zero enables everything"
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "nonce",
+            "docs": [
+              "Incremented by every `set_circuit_breaker`. An update must pass the current nonce, so a",
+              "transaction built before any other update fails, even if the bitmask went back to the value",
+              "it was built from"
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "padding",
+            "type": {
+              "array": [
+                "u64",
+                6
+              ]
+            }
           }
         ]
       }
@@ -5458,6 +5832,40 @@ export type DlmmPro = {
       }
     },
     {
+      "name": "evtPoolUpdate",
+      "docs": [
+        "Emitted by a swap that doesn't transfer any token: a swap_partial_fill that moves the price through a range",
+        "without liquidity, or a best-effort zero-fill that stops short (e.g. a tick array with liquidity before",
+        "tick_id_limit is not supplied), in which case pre and post are equal. Use EvtSwap to detect trades and compare",
+        "pre/post to detect a price move"
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "preTickId",
+            "type": "i32"
+          },
+          {
+            "name": "postTickId",
+            "type": "i32"
+          },
+          {
+            "name": "preSqrtPrice",
+            "type": "u128"
+          },
+          {
+            "name": "postSqrtPrice",
+            "type": "u128"
+          }
+        ]
+      }
+    },
+    {
       "name": "evtRemoveLiquidity",
       "type": {
         "kind": "struct",
@@ -5545,6 +5953,33 @@ export type DlmmPro = {
                 }
               }
             }
+          }
+        ]
+      }
+    },
+    {
+      "name": "evtSetCircuitBreaker",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "signer",
+            "type": "pubkey"
+          },
+          {
+            "name": "oldDisabledActions",
+            "type": "u64"
+          },
+          {
+            "name": "disabledActions",
+            "type": "u64"
+          },
+          {
+            "name": "nonce",
+            "docs": [
+              "The nonce after the update, which the next update must pass"
+            ],
+            "type": "u64"
           }
         ]
       }
@@ -5816,6 +6251,32 @@ export type DlmmPro = {
               "defined": {
                 "name": "dynamicFeeConfig"
               }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "feeLimit",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "maxTransferFeeInputMintBps",
+            "type": {
+              "option": "u16"
+            }
+          },
+          {
+            "name": "maxTransferFeeOutputMintBps",
+            "type": {
+              "option": "u16"
+            }
+          },
+          {
+            "name": "maxTradingFeeNumerator",
+            "type": {
+              "option": "u64"
             }
           }
         ]
@@ -6257,14 +6718,14 @@ export type DlmmPro = {
           {
             "name": "tokenXFlag",
             "docs": [
-              "tokenXFlag"
+              "token_x_flag"
             ],
             "type": "u8"
           },
           {
             "name": "tokenYFlag",
             "docs": [
-              "tokenYFlag"
+              "token_y_flag"
             ],
             "type": "u8"
           },
@@ -6838,7 +7299,7 @@ export type DlmmPro = {
       }
     },
     {
-      "name": "swapParameters",
+      "name": "swapExactInParameters",
       "type": {
         "kind": "struct",
         "fields": [
@@ -6849,6 +7310,36 @@ export type DlmmPro = {
           {
             "name": "minimumOutputAmount",
             "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "swapPartialFillParameters",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "inputAmount",
+            "type": "u64"
+          },
+          {
+            "name": "minimumOutputAmount",
+            "type": "u64"
+          },
+          {
+            "name": "tickIdLimit",
+            "type": {
+              "option": "i32"
+            }
+          },
+          {
+            "name": "feeLimit",
+            "type": {
+              "defined": {
+                "name": "feeLimit"
+              }
+            }
           }
         ]
       }

@@ -15,8 +15,8 @@ use crate::*;
 /// parse `Pool` (with extensions), `TickArray`, `PositionArray`, `LimitOrder`
 /// and `Oracle` accounts with the `Dynamic*` types in [`crate::parse`].
 pub use crate::dlmm_pro::accounts::{
-    DynamicConfig, LimitOrder, Operator, Oracle, Pool, PositionArray, StaticConfig, TickArray,
-    TickArrayBitmapExtension,
+    CircuitBreaker, DynamicConfig, LimitOrder, Operator, Oracle, Pool, PositionArray, StaticConfig,
+    TickArray, TickArrayBitmapExtension,
 };
 /// `TokenBadge` accounts are owned by the access-registry program (see
 /// [`crate::pda::ACCESS_REGISTRY_ID`]). The IDL carries the layout as a type
@@ -35,6 +35,7 @@ pub const TICK_ARRAY_BITMAP_EXTENSION_INIT_SPACE: usize = 800;
 pub const STATIC_CONFIG_INIT_SPACE: usize = 120;
 pub const DYNAMIC_CONFIG_INIT_SPACE: usize = 80;
 pub const OPERATOR_INIT_SPACE: usize = 48;
+pub const CIRCUIT_BREAKER_INIT_SPACE: usize = 64;
 
 /// Little-endian u16 stored without alignment requirements.
 #[repr(C)]
@@ -120,6 +121,39 @@ pub enum PoolExtension {
 pub enum PoolStatus {
     Swap,
     AddLiquidity,
+}
+
+/// Bit of [`CircuitBreaker::disabled_actions`] for each group of user instructions.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, IntoPrimitive, TryFromPrimitive)]
+pub enum ActionGroup {
+    /// `swap`, `swap_partial_fill`
+    Swap,
+    /// `open_position`, `expand_position`, `add_liquidity`, `add_liquidity_by_weight`,
+    /// `add_liquidity_imbalance`
+    AddLiquidity,
+    /// `remove_liquidity`, `remove_liquidity_by_bps`
+    RemoveLiquidity,
+    /// `open_limit_order`
+    OpenLimitOrder,
+    /// `cancel_limit_order`, `close_limit_order`
+    CloseLimitOrder,
+    /// `claim_fee`, `claim_protocol_fee2`, `claim_partner_fee`
+    ClaimFee,
+    /// `claim_reward`
+    ClaimReward,
+    /// `close_position`, `remove_position`, `lock_permanent_position`, `lock_vesting_position`,
+    /// `update_position_delegate_permission`, `update_limit_order_delegate_permission`
+    PositionManagement,
+    /// `initialize_reward`, `set_reward_emission`, `withdraw_ineligible_rewards`,
+    /// `update_reward_authority`
+    RewardManagement,
+    /// `initialize_pool_with_static_config`, `initialize_pool_with_dynamic_config`,
+    /// `initialize_launch_pool`
+    CreatePool,
+    /// `initialize_tick_array`, `initialize_tick_bitmap_extension`, `increase_oracle_length`,
+    /// `refresh_fees_and_rewards`
+    Maintenance,
 }
 
 #[repr(u8)]
@@ -502,6 +536,7 @@ impl Tick {
         let out_amount = filled_amount_result.out_amount;
 
         // if amount_left > 0 => re-calculate actual amount in, and actual fee
+        // note: we dont recalculate amount_left because the amount_left is not used after that
         let included_fee_amount_in = if amount_left > 0 {
             excluded_fee_input_amount = excluded_fee_input_amount.safe_sub(amount_left)?;
             if fee_setting.fees_on_input {
@@ -839,5 +874,6 @@ mod tests {
         assert_eq!(size_of::<StaticConfig>(), STATIC_CONFIG_INIT_SPACE);
         assert_eq!(size_of::<DynamicConfig>(), DYNAMIC_CONFIG_INIT_SPACE);
         assert_eq!(size_of::<Operator>(), OPERATOR_INIT_SPACE);
+        assert_eq!(size_of::<CircuitBreaker>(), CIRCUIT_BREAKER_INIT_SPACE);
     }
 }

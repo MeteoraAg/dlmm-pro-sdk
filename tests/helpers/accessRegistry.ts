@@ -13,7 +13,6 @@
  */
 import type { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import BN from "bn.js";
-import type { LiteSVM } from "litesvm";
 import {
   createAccessRegistryProgram,
   deriveOperator,
@@ -23,6 +22,7 @@ import {
 import { ACCESS_REGISTRY_PROGRAM_ID } from "../../src/constants";
 import type { AccessRegistryOperatorPermission } from "../../src/types";
 import { ACCESS_REGISTRY_OPERATOR_PERMISSION_COUNT } from "./constants";
+import type { LiteSVM } from "./litesvm";
 import { sendTransaction } from "./svm";
 
 const MINT_SCORE = 0;

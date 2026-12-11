@@ -5,7 +5,6 @@
  */
 import type { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import BN from "bn.js";
-import type { LiteSVM } from "litesvm";
 import {
   createDlmmProProgram,
   deriveDynamicConfig,
@@ -19,6 +18,7 @@ import type {
   StaticConfigParameters,
 } from "../../src";
 import { OPERATOR_PERMISSION_COUNT } from "./constants";
+import type { LiteSVM } from "./litesvm";
 import { defaultStaticConfigArgs } from "./setup";
 import { sendTransaction } from "./svm";
 
@@ -101,6 +101,43 @@ export async function createDynamicConfig(
   tx.feePayer = payer.publicKey;
   sendTransaction(svm, tx, operatorSigners(operator, payer));
   return config;
+}
+
+export async function initializeCircuitBreaker(
+  svm: LiteSVM,
+  connection: Connection,
+  signer: Keypair,
+): Promise<void> {
+  const tx = await createDlmmProProgram(connection)
+    .methods.initializeCircuitBreaker()
+    .accountsPartial({
+      operator: deriveOperator(signer.publicKey),
+      signer: signer.publicKey,
+      payer: signer.publicKey,
+    })
+    .transaction();
+  tx.feePayer = signer.publicKey;
+  sendTransaction(svm, tx, [signer]);
+}
+
+export async function setCircuitBreaker(
+  svm: LiteSVM,
+  connection: Connection,
+  args: {
+    signer: Keypair;
+    disabledActions: BN;
+    expectedNonce: BN;
+  },
+): Promise<void> {
+  const tx = await createDlmmProProgram(connection)
+    .methods.setCircuitBreaker(args.disabledActions, args.expectedNonce)
+    .accountsPartial({
+      operator: deriveOperator(args.signer.publicKey),
+      signer: args.signer.publicKey,
+    })
+    .transaction();
+  tx.feePayer = args.signer.publicKey;
+  sendTransaction(svm, tx, [args.signer]);
 }
 
 export async function setPoolStatus(

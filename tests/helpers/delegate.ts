@@ -3,7 +3,7 @@ import {
   TOKEN_2022_PROGRAM_ID,
 } from "@solana/spl-token";
 import { type Keypair, type PublicKey, Transaction } from "@solana/web3.js";
-import type { LiteSVM } from "litesvm";
+import type { LiteSVM } from "./litesvm";
 import { sendTransaction } from "./svm";
 
 /** The program only honours a delegate whose `delegated_amount` is zero. */

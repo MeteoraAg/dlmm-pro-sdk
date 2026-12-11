@@ -5,6 +5,8 @@ import { PoolError } from "../errors";
 import DlmmProIDL from "../idl/dlmm-pro/dlmm_pro.json";
 import {
   PoolExtension,
+  type ActionGroup,
+  type CircuitBreaker,
   type DecodedLimitOrderData,
   type DecodedObservation,
   type DecodedPoolExtensions,
@@ -70,6 +72,20 @@ export function isSupportExtension(
   extension: PoolExtension,
 ): boolean {
   return (extensions & (1 << extension)) !== 0;
+}
+
+/**
+ * The program's circuit breaker check for one group of user instructions.
+ * Pass `null` while the pool authority holds no circuit breaker: every action
+ * is enabled until an operator initializes it.
+ */
+export function isActionEnabled(
+  circuitBreaker: CircuitBreaker | null,
+  action: ActionGroup,
+): boolean {
+  return (
+    circuitBreaker === null || !circuitBreaker.disabledActions.testn(action)
+  );
 }
 
 export function encodePoolExtensions(extensions: PoolExtension[]): number {

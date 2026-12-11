@@ -14,6 +14,7 @@ export type TickArrayBitmapExtension =
   IdlAccounts<DlmmPro>["tickArrayBitmapExtension"];
 export type Operator = IdlAccounts<DlmmPro>["operator"];
 export type Oracle = IdlAccounts<DlmmPro>["oracle"];
+export type CircuitBreaker = IdlAccounts<DlmmPro>["circuitBreaker"];
 
 // Fields the tick-array bitmap walk reads.
 export type PoolBitmapState = Pick<
@@ -51,7 +52,10 @@ export type RemoveLiquidityByBpsParameters =
   IdlTypes<DlmmPro>["removeLiquidityByBpsParameters"];
 export type RemovePositionParameters =
   IdlTypes<DlmmPro>["removePositionParameters"];
-export type SwapParameters = IdlTypes<DlmmPro>["swapParameters"];
+export type SwapExactInParameters = IdlTypes<DlmmPro>["swapExactInParameters"];
+export type SwapPartialFillParameters =
+  IdlTypes<DlmmPro>["swapPartialFillParameters"];
+export type FeeLimit = IdlTypes<DlmmPro>["feeLimit"];
 export type StaticConfigParameters =
   IdlTypes<DlmmPro>["staticConfigParameters"];
 export type DynamicConfigParameters =
@@ -252,6 +256,49 @@ export enum OperatorPermission {
   InitializeReward = 3,
   UpdateRewardAuthority = 4,
   UpdatePartnerFee = 5,
+  CircuitBreaker = 6,
+}
+
+/** Bit of `CircuitBreaker.disabledActions` for each group of user instructions. */
+export enum ActionGroup {
+  /** `swap`, `swapPartialFill` */
+  Swap = 0,
+  /**
+   * `openPosition`, `expandPosition`, `addLiquidity`, `addLiquidityByWeight`,
+   * `addLiquidityImbalance`
+   */
+  AddLiquidity = 1,
+  /** `removeLiquidity`, `removeLiquidityByBps` */
+  RemoveLiquidity = 2,
+  /** `openLimitOrder` */
+  OpenLimitOrder = 3,
+  /** `cancelLimitOrder`, `closeLimitOrder` */
+  CloseLimitOrder = 4,
+  /** `claimFee`, `claimProtocolFee2`, `claimPartnerFee` */
+  ClaimFee = 5,
+  /** `claimReward` */
+  ClaimReward = 6,
+  /**
+   * `closePosition`, `removePosition`, `lockPermanentPosition`,
+   * `lockVestingPosition`, `updatePositionDelegatePermission`,
+   * `updateLimitOrderDelegatePermission`
+   */
+  PositionManagement = 7,
+  /**
+   * `initializeReward`, `setRewardEmission`, `withdrawIneligibleRewards`,
+   * `updateRewardAuthority`
+   */
+  RewardManagement = 8,
+  /**
+   * `initializePoolWithStaticConfig`, `initializePoolWithDynamicConfig`,
+   * `initializeLaunchPool`
+   */
+  CreatePool = 9,
+  /**
+   * `initializeTickArray`, `initializeTickBitmapExtension`,
+   * `increaseOracleLength`, `refreshFeesAndRewards`
+   */
+  Maintenance = 10,
 }
 
 export enum AccessRegistryOperatorPermission {

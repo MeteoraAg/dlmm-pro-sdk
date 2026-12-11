@@ -78,7 +78,7 @@ export const MAX_LIQUIDITY_WEIGHT = 255;
 
 export const NUMBER_OF_ACTIVATION_MODES = 2;
 export const POOL_EXTENSION_VARIANT_COUNT = 2;
-export const MS_PER_SLOT = 250;
+export const MS_PER_SLOT = 200;
 export const MAX_TIME_BUFFER = 2_592_000;
 export const MAX_SLOT_BUFFER = (MAX_TIME_BUFFER * 1000) / MS_PER_SLOT;
 export const MAX_TICK_ID = 443636;

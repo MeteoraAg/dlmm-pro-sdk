@@ -75,6 +75,7 @@ export {
   decodePositionsFromData,
   decodeTicksFromData,
   encodePoolExtensions,
+  isActionEnabled,
   isSupportExtension,
 } from "./helpers/codec";
 export {
@@ -108,9 +109,12 @@ export {
   calculateTransferFeeExcludedAmount,
   calculateTransferFeeIncludedAmount,
   quoteExactIn,
+  quotePartialFill,
   tickArraysForSwap,
   type QuoteExactInParams,
   type QuoteExactInResult,
+  type QuotePartialFillParams,
+  type QuotePartialFillResult,
   type QuoteTickArray,
   type TransferFeeAmount,
 } from "./quote";

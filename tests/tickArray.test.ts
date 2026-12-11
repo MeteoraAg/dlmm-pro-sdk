@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   deriveTickArray,
   DlmmProClient,
+  MIN_TICK_ID,
   PoolErrorCode,
   tickArraysForSwap,
   tickArraysForTickIds,
@@ -174,6 +175,48 @@ describe("tickArraysForSwap", () => {
       deriveTickArray(pool, 0),
       deriveTickArray(pool, -1),
     ]);
+  });
+
+  it("ends at the array holding tickIdLimit", () => {
+    const poolState = poolStateWith({
+      tickCurrentId: 0,
+      tickSpacing: 1,
+      setIndexes: [-3, -1, 0, 2],
+    });
+    const selected = (swapForY: boolean, tickIdLimit: number) =>
+      tickArraysForSwap({ pool, poolState, swapForY, tickIdLimit }).tickArrays;
+
+    expect(selected(true, -128)).toEqual([
+      deriveTickArray(pool, 0),
+      deriveTickArray(pool, -1),
+    ]);
+    // Array -2 holds the limit but no liquidity, and -3 lies past it.
+    expect(selected(true, -129)).toEqual([
+      deriveTickArray(pool, 0),
+      deriveTickArray(pool, -1),
+    ]);
+    expect(selected(false, 127)).toEqual([deriveTickArray(pool, 0)]);
+    expect(selected(false, 256)).toEqual([
+      deriveTickArray(pool, 0),
+      deriveTickArray(pool, 2),
+    ]);
+  });
+
+  it("rejects a tickIdLimit outside the tick range", () => {
+    expect(() =>
+      tickArraysForSwap({
+        pool,
+        poolState: poolStateWith({
+          tickCurrentId: 0,
+          tickSpacing: 1,
+          setIndexes: [0],
+        }),
+        swapForY: true,
+        tickIdLimit: MIN_TICK_ID - 1,
+      }),
+    ).toThrow(
+      expect.objectContaining({ code: PoolErrorCode.InvalidParameters }),
+    );
   });
 
   it("merges positive extension indexes and flags the extension requirement", () => {

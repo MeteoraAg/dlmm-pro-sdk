@@ -50,6 +50,11 @@ export enum PoolErrorCode {
   DelegatedAmountNonZero = 6048,
   IncorrectATA = 6049,
   InvalidLayoutVersion = 6050,
+  NothingFilled = 6051,
+  InvalidRentReceiver = 6052,
+  ActionDisabled = 6053,
+  PoolAuthorityMustBeReadOnly = 6054,
+  UnexpectedCircuitBreakerState = 6055,
 }
 
 export class PoolError extends Error {
@@ -159,6 +164,13 @@ export class PoolError extends Error {
     return new PoolError(
       PoolErrorCode.BitmapExtensionAccountIsNotProvided,
       "Bitmap extension account is not provided",
+    );
+  }
+
+  static nothingFilled(): PoolError {
+    return new PoolError(
+      PoolErrorCode.NothingFilled,
+      "Swap partial fill without tick id limit filled nothing",
     );
   }
 }

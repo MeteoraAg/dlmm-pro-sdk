@@ -1,6 +1,7 @@
 //! Off-chain swap quotes: a pure port of the program's `ix_swap` loop over
 //! parsed account state. [`quote_exact_in`] matches the on-chain `swap`
-//! instruction for the same inputs, including dynamic fee, MM liquidity,
+//! instruction and [`quote_partial_fill`] the `swap_partial_fill` instruction
+//! for the same inputs, including dynamic fee, MM liquidity,
 //! in-tick limit orders, collect-fee mode, and token-2022 transfer fees.
 //! It does not mutate its inputs or produce the program's post-swap account
 //! writes; reparse account state before quoting another swap.
@@ -48,6 +49,32 @@ pub struct QuoteExactInResult {
     pub transfer_fee_excluded_out_amount: u64,
     /// Input mint transfer fee on `input_amount`, as `EvtSwap.transfer_fee_in`.
     pub transfer_fee_in: u64,
+    /// Output mint transfer fee on `out_amount`, as `EvtSwap.transfer_fee_out`.
+    pub transfer_fee_out: u64,
+    pub mm_fee: u64,
+    pub limit_order_fee: u64,
+    pub protocol_fee: u64,
+    pub host_fee: u64,
+    pub partner_fee: u64,
+    pub next_sqrt_price: u128,
+    pub next_tick_id: i32,
+    pub next_liquidity: u128,
+}
+
+/// What `swap_partial_fill` does for the same inputs. The amounts are those of
+/// its `EvtSwap`, which the program emits only when it takes input.
+#[derive(Debug, Default, Clone)]
+pub struct QuotePartialFillResult {
+    /// Input the user pays, including `transfer_fee_in`, as `EvtSwap.amount_in`.
+    pub amount_in: u64,
+    /// Input the user keeps: `input_amount - amount_in`, as `EvtSwap.amount_left`.
+    pub amount_left: u64,
+    /// Input mint transfer fee on `amount_in`, as `EvtSwap.transfer_fee_in`.
+    pub transfer_fee_in: u64,
+    /// Output the pool sends, before `transfer_fee_out`.
+    pub out_amount: u64,
+    /// What the user receives, `EvtSwap.amount_out`.
+    pub transfer_fee_excluded_out_amount: u64,
     /// Output mint transfer fee on `out_amount`, as `EvtSwap.transfer_fee_out`.
     pub transfer_fee_out: u64,
     pub mm_fee: u64,
@@ -172,7 +199,7 @@ impl SwapFinalResult {
 }
 
 // we only care for next tick
-fn is_next_tick_id(tick_id: i32, tick_current_id: i32, swap_for_y: bool) -> bool {
+fn is_next_tick_id(swap_for_y: bool, tick_id: i32, tick_current_id: i32) -> bool {
     if swap_for_y {
         // when user swap for y, next tick id is always smaller than or equal tick_current_id
         // (tick_id + 1, tick_id], (tick_id, tick_id - 1], ...
@@ -182,6 +209,53 @@ fn is_next_tick_id(tick_id: i32, tick_current_id: i32, swap_for_y: bool) -> bool
         // [tick_id, tick_id + 1), [tick_id + 1, tick_id + 2), ...
         tick_current_id < tick_id
     }
+}
+
+fn is_tick_in_range(swap_for_y: bool, tick_id: i32, tick_id_limit: Option<i32>) -> bool {
+    match tick_id_limit {
+        Some(tick_id_limit) => {
+            if swap_for_y {
+                tick_id >= tick_id_limit
+            } else {
+                tick_id <= tick_id_limit
+            }
+        }
+        None => true,
+    }
+}
+
+// The virtual limit tick has zero liquidity_net, so it is only safe once every tick array with
+// liquidity up to tick_id_limit is loaded, the one holding tick_id_limit included.
+fn is_liquidity_before_tick_id_limit_loaded(
+    pool: &Pool,
+    swap_for_y: bool,
+    tick_id_limit: i32,
+    last_loaded_tick_array_index: Option<i32>,
+    first_tick_array_index: Option<i32>,
+    bitmap_extension: Option<&TickArrayBitmapExtension>,
+) -> Result<bool> {
+    let next_unloaded_tick_array_index = match last_loaded_tick_array_index {
+        Some(last_tick_array_index) => {
+            let next_from = if swap_for_y {
+                last_tick_array_index.safe_sub(1)?
+            } else {
+                last_tick_array_index.safe_add(1)?
+            };
+            pool.get_non_zero_liquidity_next_index(swap_for_y, next_from, bitmap_extension)?
+        }
+        None => first_tick_array_index,
+    };
+
+    let Some(next_unloaded_tick_array_index) = next_unloaded_tick_array_index else {
+        return Ok(true);
+    };
+    let tick_id_limit_array_index =
+        TickArray::get_tick_index_from_tick_id(tick_id_limit, pool.tick_spacing)?;
+    Ok(if swap_for_y {
+        next_unloaded_tick_array_index < tick_id_limit_array_index
+    } else {
+        next_unloaded_tick_array_index > tick_id_limit_array_index
+    })
 }
 
 /// The program's `validate_pool_can_swap` at `current_point`:
@@ -314,12 +388,23 @@ fn swap_with_tick(
     Ok(false)
 }
 
-/// Quote an exact-in swap against parsed pool state.
-///
-/// The traversal, fee math and rounding mirror the on-chain swap loop. When
-/// [`QuoteExactInResult::amount_left`] is zero, the amounts equal what `swap`
-/// produces.
-pub fn quote_exact_in(params: QuoteExactInParams<'_>) -> Result<QuoteExactInResult> {
+fn validate_swap(params: &QuoteExactInParams<'_>) -> Result<()> {
+    if let Some(bitmap_extension) = params.bitmap_extension {
+        require!(
+            bitmap_extension.pool == params.pool_address,
+            PoolError::InvalidAccount
+        );
+    }
+    let current_point = get_current_point(params.pool.pool.activation_type, params.clock)?;
+    validate_pool_can_swap(params.pool, params.swapper.as_ref(), current_point)
+}
+
+/// The program's `swap_with_pool` up to its slippage checks. Without
+/// `tick_id_limit` the amounts are those of an exact-in swap.
+fn swap_with_pool(
+    params: QuoteExactInParams<'_>,
+    tick_id_limit: Option<i32>,
+) -> Result<QuoteExactInResult> {
     let QuoteExactInParams {
         pool_address,
         pool: dynamic_pool,
@@ -328,23 +413,14 @@ pub fn quote_exact_in(params: QuoteExactInParams<'_>) -> Result<QuoteExactInResu
         input_amount,
         swap_for_y,
         has_referral,
-        swapper,
+        swapper: _,
         clock,
         input_mint_data,
         output_mint_data,
     } = params;
 
-    require!(input_amount > 0, PoolError::AmountIsZero);
-    if let Some(bitmap_extension) = bitmap_extension {
-        require!(
-            bitmap_extension.pool == pool_address,
-            PoolError::InvalidAccount
-        );
-    }
-
     let mut pool = dynamic_pool.pool;
     let current_point = get_current_point(pool.activation_type, clock)?;
-    validate_pool_can_swap(dynamic_pool, swapper.as_ref(), current_point)?;
 
     let fee_setting = pool.get_fee_setting(swap_for_y, has_referral)?;
 
@@ -352,45 +428,59 @@ pub fn quote_exact_in(params: QuoteExactInParams<'_>) -> Result<QuoteExactInResu
         amount: transfer_fee_excluded_input_amount,
         transfer_fee: transfer_fee_in,
     } = calculate_transfer_fee_excluded_amount(input_mint_data, clock.epoch, input_amount)?;
+    require!(
+        transfer_fee_excluded_input_amount > 0,
+        PoolError::AmountIsZero
+    );
 
     let current_timestamp: u64 = try_cast(clock.unix_timestamp)?;
 
-    let mut current_tick_array_index =
+    let current_tick_array_index =
         TickArray::get_tick_index_from_tick_id(pool.tick_current_id, pool.tick_spacing)?;
-    current_tick_array_index = pool
-        .get_non_zero_liquidity_next_index(swap_for_y, current_tick_array_index, bitmap_extension)?
-        .ok_or(PoolError::LiquidityIsZero)?;
+    let first_tick_array_index = pool.get_non_zero_liquidity_next_index(
+        swap_for_y,
+        current_tick_array_index,
+        bitmap_extension,
+    )?;
+    require!(
+        first_tick_array_index.is_some() || tick_id_limit.is_some(),
+        PoolError::LiquidityIsZero
+    );
 
     let mut traversal: Vec<Vec<Tick>> = vec![];
-    let mut tick_arrays_iter = tick_arrays.iter().peekable();
-    while let Some(tick_array) = tick_arrays_iter.next() {
-        if tick_array.fixed.tick_index != current_tick_array_index {
-            continue;
-        }
-        require!(
-            tick_array.fixed.pool == pool_address,
-            PoolError::InvalidTickArray
-        );
-        traversal.push(tick_array.ticks.base_ticks());
+    let mut last_loaded_tick_array_index = None;
+    if let Some(mut current_tick_index) = first_tick_array_index {
+        let mut tick_arrays_iter = tick_arrays.iter().peekable();
+        while let Some(tick_array) = tick_arrays_iter.next() {
+            if tick_array.fixed.tick_index != current_tick_index {
+                continue;
+            }
+            require!(
+                tick_array.fixed.pool == pool_address,
+                PoolError::InvalidTickArray
+            );
+            traversal.push(tick_array.ticks.base_ticks());
+            last_loaded_tick_array_index = Some(current_tick_index);
 
-        // No next index is needed after the last supplied TickArray.
-        if tick_arrays_iter.peek().is_none() {
-            break;
-        }
+            // No next index is needed after the last supplied TickArray.
+            if tick_arrays_iter.peek().is_none() {
+                break;
+            }
 
-        let next_from = if swap_for_y {
-            current_tick_array_index.safe_sub(1)?
-        } else {
-            current_tick_array_index.safe_add(1)?
-        };
+            let next_from = if swap_for_y {
+                current_tick_index.safe_sub(1)?
+            } else {
+                current_tick_index.safe_add(1)?
+            };
 
-        if let Some(idx) =
-            pool.get_non_zero_liquidity_next_index(swap_for_y, next_from, bitmap_extension)?
-        {
-            current_tick_array_index = idx;
-        } else {
-            // no more liquidity
-            break;
+            if let Some(idx) =
+                pool.get_non_zero_liquidity_next_index(swap_for_y, next_from, bitmap_extension)?
+            {
+                current_tick_index = idx;
+            } else {
+                // no more liquidity
+                break;
+            }
         }
     }
 
@@ -416,8 +506,12 @@ pub fn quote_exact_in(params: QuoteExactInParams<'_>) -> Result<QuoteExactInResu
     let cached_tick_current_id = pool.tick_current_id;
     'outer: for ticks in traversal.iter_mut() {
         let mut process = |tick: &mut Tick| -> Result<bool> {
-            if !is_next_tick_id(tick.tick_id, cached_tick_current_id, swap_for_y) {
+            if !is_next_tick_id(swap_for_y, tick.tick_id, cached_tick_current_id) {
                 return Ok(false);
+            }
+            if !is_tick_in_range(swap_for_y, tick.tick_id, tick_id_limit) {
+                // stop tick traverse if tick id goes beyond tick_id_limit
+                return Ok(true);
             }
             // skip if tick is zero liquidity
             if !tick.is_non_zero_liquidity() {
@@ -452,6 +546,49 @@ pub fn quote_exact_in(params: QuoteExactInParams<'_>) -> Result<QuoteExactInResu
         }
     }
 
+    // The loop only stops on initialized ticks, so a virtual tick carries the
+    // price the rest of the way to tick_id_limit.
+    if let Some(tick_id_limit) = tick_id_limit {
+        if swap_final_result.amount_left > 0
+            && is_next_tick_id(swap_for_y, tick_id_limit, current_tick_id)
+            && is_liquidity_before_tick_id_limit_loaded(
+                &pool,
+                swap_for_y,
+                tick_id_limit,
+                last_loaded_tick_array_index,
+                first_tick_array_index,
+                bitmap_extension,
+            )?
+        {
+            let mut limit_tick = Tick {
+                tick_id: tick_id_limit,
+                sqrt_price: get_sqrt_price_from_tick_id(tick_id_limit),
+                ..bytemuck::Zeroable::zeroed()
+            };
+            // Without active liquidity, or with the price already on the limit tick, this step
+            // fills nothing and is free: a fee on the input that rounds up to the whole remainder
+            // would otherwise be charged instead of refunded.
+            let virtual_step_trading_fee_numerator =
+                if current_liquidity == 0 || current_sqrt_price == limit_tick.sqrt_price {
+                    0
+                } else {
+                    trading_fee_numerator
+                };
+            swap_with_tick(
+                swap_for_y,
+                virtual_step_trading_fee_numerator,
+                &fee_setting,
+                &mut limit_tick,
+                &pool,
+                &mut current_sqrt_price,
+                &mut current_tick_id,
+                &mut current_liquidity,
+                &mut current_fee_growth_global,
+                &mut swap_final_result,
+            )?;
+        }
+    }
+
     let protocol_fee_sharing_result =
         swap_final_result.get_protocol_fee_sharing_result(&fee_setting)?;
 
@@ -479,6 +616,88 @@ pub fn quote_exact_in(params: QuoteExactInParams<'_>) -> Result<QuoteExactInResu
         next_sqrt_price: current_sqrt_price,
         next_tick_id: current_tick_id,
         next_liquidity: current_liquidity,
+    })
+}
+
+/// Quote an exact-in swap against parsed pool state.
+///
+/// The traversal, fee math and rounding mirror the on-chain swap loop. When
+/// [`QuoteExactInResult::amount_left`] is zero, the amounts equal what `swap`
+/// produces.
+pub fn quote_exact_in(params: QuoteExactInParams<'_>) -> Result<QuoteExactInResult> {
+    require!(params.input_amount > 0, PoolError::AmountIsZero);
+    validate_swap(&params)?;
+    swap_with_pool(params, None)
+}
+
+/// Quote a `swap_partial_fill` against parsed pool state.
+///
+/// With a `tick_id_limit` the swap fills up to it and refunds the rest. It
+/// quotes as a no-op when `tick_current_id` is already below the limit for
+/// `swap_for_y`, or at or above it otherwise. Without a limit it is an
+/// exact-in swap that refunds what it cannot fill, and fails with
+/// `NothingFilled` when nothing is. `minimum_output_amount`, `fee_limit` and
+/// the circuit breaker are not checked.
+pub fn quote_partial_fill(
+    params: QuoteExactInParams<'_>,
+    tick_id_limit: Option<i32>,
+) -> Result<QuotePartialFillResult> {
+    let input_amount = params.input_amount;
+    require!(input_amount > 0, PoolError::AmountIsZero);
+    if let Some(tick_id_limit) = tick_id_limit {
+        require!(
+            (MIN_TICK_ID..=MAX_TICK_ID).contains(&tick_id_limit),
+            PoolError::InvalidParameters
+        );
+    }
+    validate_swap(&params)?;
+
+    let pool = &params.pool.pool;
+    if let Some(tick_id_limit) = tick_id_limit {
+        // tick_id_limit is already crossed in this direction: the program leaves the pool as is.
+        if !is_next_tick_id(params.swap_for_y, tick_id_limit, pool.tick_current_id) {
+            return Ok(QuotePartialFillResult {
+                amount_left: input_amount,
+                next_sqrt_price: pool.sqrt_price,
+                next_tick_id: pool.tick_current_id,
+                next_liquidity: pool.liquidity,
+                ..Default::default()
+            });
+        }
+    }
+
+    let quote = swap_with_pool(params, tick_id_limit)?;
+    require!(
+        tick_id_limit.is_some() || quote.consumed_in_amount > 0,
+        PoolError::NothingFilled
+    );
+
+    let (amount_in, transfer_fee_in) = if quote.amount_left != 0 {
+        let included = calculate_transfer_fee_included_amount(
+            params.input_mint_data,
+            params.clock.epoch,
+            quote.consumed_in_amount,
+        )?;
+        (included.amount, included.transfer_fee)
+    } else {
+        (input_amount, quote.transfer_fee_in)
+    };
+
+    Ok(QuotePartialFillResult {
+        amount_in,
+        amount_left: input_amount.safe_sub(amount_in)?,
+        transfer_fee_in,
+        out_amount: quote.out_amount,
+        transfer_fee_excluded_out_amount: quote.transfer_fee_excluded_out_amount,
+        transfer_fee_out: quote.transfer_fee_out,
+        mm_fee: quote.mm_fee,
+        limit_order_fee: quote.limit_order_fee,
+        protocol_fee: quote.protocol_fee,
+        host_fee: quote.host_fee,
+        partner_fee: quote.partner_fee,
+        next_sqrt_price: quote.next_sqrt_price,
+        next_tick_id: quote.next_tick_id,
+        next_liquidity: quote.next_liquidity,
     })
 }
 

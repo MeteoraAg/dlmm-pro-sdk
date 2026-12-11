@@ -159,6 +159,21 @@ pub enum PoolError {
 
     #[msg("Position layout version mismatch")]
     InvalidLayoutVersion,
+
+    #[msg("Swap partial fill without tick id limit filled nothing")]
+    NothingFilled,
+
+    #[msg("Rent receiver must be the admin")]
+    InvalidRentReceiver,
+
+    #[msg("Action is disabled by the circuit breaker")]
+    ActionDisabled,
+
+    #[msg("Pool authority must be read-only")]
+    PoolAuthorityMustBeReadOnly,
+
+    #[msg("Circuit breaker changed since the transaction was built")]
+    UnexpectedCircuitBreakerState,
 }
 
 #[cfg(test)]

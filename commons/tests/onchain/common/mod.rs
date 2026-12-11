@@ -12,7 +12,7 @@ use anchor_spl::token_2022::spl_token_2022::{
     state::Mint as MintState,
 };
 use dlmm_pro_commons::dlmm_pro::client::{accounts, args};
-use dlmm_pro_commons::dlmm_pro::events::EvtSwap;
+use dlmm_pro_commons::dlmm_pro::events::{EvtPoolUpdate, EvtSwap};
 use dlmm_pro_commons::dlmm_pro::types;
 use dlmm_pro_commons::*;
 use litesvm::types::{FailedTransactionMetadata, TransactionMetadata};
@@ -219,7 +219,7 @@ fn create_funded_market_inner(transfer_fee_x: bool) -> Market {
     let program_so = program_so_path();
     svm.add_program_from_file(dlmm_pro::ID, &program_so)
         .unwrap_or_else(|err| {
-            panic!("cannot load {program_so} (dlmm-pro 0.1.0 4ac3a79, --features local): {err}")
+            panic!("cannot load {program_so} (dlmm-pro 0.2.0 a869c2f, --features local): {err}")
         });
     // Owns TokenBadge, which `OnlyY` pool creation requires for non-whitelisted quote mints.
     let access_registry_so = access_registry_so_path();
@@ -247,8 +247,6 @@ fn create_funded_market_inner(transfer_fee_x: bool) -> Market {
             signer: admin.pubkey(),
             payer: admin.pubkey(),
             system_program: system_program::ID,
-            event_authority: derive_event_authority(),
-            program: dlmm_pro::ID,
         }
         .to_account_metas(None),
         data: args::CreateOperatorAccount { permission: 1 }.data(),
@@ -778,6 +776,7 @@ pub fn seed_liquidity(
         accounts: [
             accounts::AddLiquidity {
                 pool,
+                pool_authority: pool_authority::ID,
                 position,
                 nft_account,
                 tick_array_bitmap_extension: bitmap_extension,
@@ -941,6 +940,7 @@ pub fn refresh_fees_and_rewards_ix(
         accounts: [
             accounts::RefreshFeesAndRewards {
                 pool,
+                pool_authority: pool_authority::ID,
                 position: seeded.position,
                 nft_account: seeded.nft_account,
                 signer: market.lp.pubkey(),
@@ -1035,6 +1035,7 @@ pub fn set_reward_emission(
         program_id: dlmm_pro::ID,
         accounts: accounts::SetRewardEmission {
             pool,
+            pool_authority: pool_authority::ID,
             reward_vault: reward.vault,
             reward_mint: reward.mint,
             funder_token_account: reward.funder_token,
@@ -1102,19 +1103,23 @@ pub fn refresh_and_claim_reward(
     );
 }
 
-pub struct QuoteInputs {
-    pub quote: QuoteExactInResult,
+pub struct QuoteInputs<Q = QuoteExactInResult> {
+    pub quote: Q,
     pub tick_arrays: Vec<Pubkey>,
     pub bitmap_extension: Option<Pubkey>,
 }
 
-fn try_quote(
+#[allow(clippy::too_many_arguments)]
+fn try_quote_with<Q>(
     market: &Market,
     pool: Pubkey,
     input_amount: u64,
     swap_for_y: bool,
     has_referral: bool,
-) -> Result<QuoteInputs, anchor_lang::error::Error> {
+    tick_id_limit: Option<i32>,
+    max_tick_arrays: usize,
+    quoter: impl FnOnce(QuoteExactInParams<'_>) -> Result<Q, anchor_lang::error::Error>,
+) -> Result<QuoteInputs<Q>, anchor_lang::error::Error> {
     let svm = &market.svm;
     let pool_state = load_pool(market, pool);
 
@@ -1132,7 +1137,8 @@ fn try_quote(
         &pool_state.pool,
         bitmap_extension.as_ref(),
         swap_for_y,
-        3,
+        max_tick_arrays,
+        tick_id_limit,
     )?;
     let tick_arrays: Vec<DynamicTickArray> = tick_array_addresses
         .iter()
@@ -1147,7 +1153,7 @@ fn try_quote(
     } else {
         (market.token_y_mint, market.token_x_mint)
     };
-    let quote = quote_exact_in(QuoteExactInParams {
+    let quote = quoter(QuoteExactInParams {
         pool_address: pool,
         pool: &pool_state,
         tick_arrays: &tick_arrays,
@@ -1166,6 +1172,45 @@ fn try_quote(
         tick_arrays: tick_array_addresses,
         bitmap_extension: bitmap_extension_address,
     })
+}
+
+fn try_quote(
+    market: &Market,
+    pool: Pubkey,
+    input_amount: u64,
+    swap_for_y: bool,
+    has_referral: bool,
+) -> Result<QuoteInputs, anchor_lang::error::Error> {
+    try_quote_with(
+        market,
+        pool,
+        input_amount,
+        swap_for_y,
+        has_referral,
+        None,
+        3,
+        quote_exact_in,
+    )
+}
+
+pub fn try_quote_partial_fill(
+    market: &Market,
+    pool: Pubkey,
+    input_amount: u64,
+    swap_for_y: bool,
+    tick_id_limit: Option<i32>,
+    max_tick_arrays: usize,
+) -> Result<QuoteInputs<QuotePartialFillResult>, anchor_lang::error::Error> {
+    try_quote_with(
+        market,
+        pool,
+        input_amount,
+        swap_for_y,
+        false,
+        tick_id_limit,
+        max_tick_arrays,
+        |params| quote_partial_fill(params, tick_id_limit),
+    )
 }
 
 pub fn quote(market: &Market, pool: Pubkey, input_amount: u64, swap_for_y: bool) -> QuoteInputs {
@@ -1218,9 +1263,81 @@ fn try_execute_swap(
         ]
         .concat(),
         data: args::Swap {
-            parameters: types::SwapParameters {
+            parameters: types::SwapExactInParameters {
                 input_amount,
                 minimum_output_amount: 0,
+            },
+            remaining_accounts_info: types::RemainingAccountsInfo { slices: vec![] },
+        }
+        .data(),
+    };
+    try_send(
+        &mut market.svm,
+        &[swap],
+        &market.swapper,
+        &[&market.swapper],
+    )
+}
+
+/// The event the transaction emitted, if any. `emit_cpi!` invokes the program
+/// with the event tag, the event discriminator and the borsh-encoded event.
+fn emitted_event<E: Discriminator + AnchorDeserialize>(meta: &TransactionMetadata) -> Option<E> {
+    let data = meta.inner_instructions.iter().flatten().find_map(|inner| {
+        inner
+            .instruction
+            .data
+            .strip_prefix(anchor_lang::event::EVENT_IX_TAG_LE)?
+            .strip_prefix(E::DISCRIMINATOR)
+    })?;
+    Some(E::try_from_slice(data).unwrap())
+}
+
+pub fn try_execute_swap_partial_fill(
+    market: &mut Market,
+    pool: Pubkey,
+    input_amount: u64,
+    swap_for_y: bool,
+    tick_id_limit: Option<i32>,
+    tick_arrays: &[Pubkey],
+    bitmap_extension: Option<Pubkey>,
+) -> Result<TransactionMetadata, Box<FailedTransactionMetadata>> {
+    let (user_token_in, user_token_out) = swapper_token_accounts(market, swap_for_y);
+    let swap = Instruction {
+        program_id: dlmm_pro::ID,
+        accounts: [
+            accounts::SwapPartialFill {
+                pool,
+                pool_authority: pool_authority::ID,
+                tick_array_bitmap_extension: bitmap_extension,
+                reserve_x: derive_reserve(market.token_x_mint, pool),
+                reserve_y: derive_reserve(market.token_y_mint, pool),
+                user_token_in,
+                user_token_out,
+                referral: None,
+                token_x_mint: market.token_x_mint,
+                token_y_mint: market.token_y_mint,
+                oracle: derive_oracle(pool),
+                user: market.swapper.pubkey(),
+                token_x_program: market.token_x_program,
+                token_y_program: litesvm_token::TOKEN_ID,
+                memo_program: MEMO_PROGRAM_ID,
+                event_authority: derive_event_authority(),
+                program: dlmm_pro::ID,
+            }
+            .to_account_metas(None),
+            writable_metas(tick_arrays),
+        ]
+        .concat(),
+        data: args::SwapPartialFill {
+            parameters: types::SwapPartialFillParameters {
+                input_amount,
+                minimum_output_amount: 0,
+                tick_id_limit,
+                fee_limit: types::FeeLimit {
+                    max_transfer_fee_input_mint_bps: None,
+                    max_transfer_fee_output_mint_bps: None,
+                    max_trading_fee_numerator: None,
+                },
             },
             remaining_accounts_info: types::RemainingAccountsInfo { slices: vec![] },
         }
@@ -1253,21 +1370,7 @@ pub fn execute_swap(
         bitmap_extension,
         referral,
     ));
-    // `emit_cpi!` invokes the program with the event tag, the event
-    // discriminator and the borsh-encoded event.
-    let data = meta
-        .inner_instructions
-        .iter()
-        .flatten()
-        .find_map(|inner| {
-            inner
-                .instruction
-                .data
-                .strip_prefix(anchor_lang::event::EVENT_IX_TAG_LE)?
-                .strip_prefix(EvtSwap::DISCRIMINATOR)
-        })
-        .expect("swap emits EvtSwap");
-    EvtSwap::try_from_slice(data).unwrap()
+    emitted_event(&meta).expect("swap emits EvtSwap")
 }
 
 /// Execute the swap expecting the program to reject it, and return the logs.
@@ -1434,6 +1537,115 @@ pub fn assert_quote_matches_execution_with_referral(
         None => assert_eq!(quote.host_fee, 0),
     }
     quote
+}
+
+pub enum PartialFillEvent {
+    Swap(EvtSwap),
+    PoolUpdate,
+    None,
+}
+
+/// Quote a `swap_partial_fill`, execute it, and compare the quote against the
+/// emitted event, the swapper's token balance changes and the pool's price
+/// state. Returns the quote and the event the program emitted.
+pub fn assert_partial_fill_matches_execution(
+    market: &mut Market,
+    pool: Pubkey,
+    input_amount: u64,
+    swap_for_y: bool,
+    tick_id_limit: Option<i32>,
+) -> (QuotePartialFillResult, PartialFillEvent) {
+    let QuoteInputs {
+        quote,
+        tick_arrays,
+        bitmap_extension,
+    } = try_quote_partial_fill(market, pool, input_amount, swap_for_y, tick_id_limit, 3).unwrap();
+
+    let (in_account, out_account) = swapper_token_accounts(market, swap_for_y);
+    let in_before = token_amount(&market.svm, &in_account);
+    let out_before = token_amount(&market.svm, &out_account);
+    let pool_before = load_pool(market, pool);
+
+    let meta = expect_sent(try_execute_swap_partial_fill(
+        market,
+        pool,
+        input_amount,
+        swap_for_y,
+        tick_id_limit,
+        &tick_arrays,
+        bitmap_extension,
+    ));
+
+    let paid = in_before - token_amount(&market.svm, &in_account);
+    let received = token_amount(&market.svm, &out_account) - out_before;
+    assert_eq!(paid, quote.amount_in);
+    assert_eq!(received, quote.transfer_fee_excluded_out_amount);
+
+    let pool_after = load_pool(market, pool);
+    assert_eq!(pool_after.pool.sqrt_price, quote.next_sqrt_price);
+    assert_eq!(pool_after.pool.tick_current_id, quote.next_tick_id);
+    assert_eq!(pool_after.pool.liquidity, quote.next_liquidity);
+
+    let event = if let Some(event) = emitted_event::<EvtSwap>(&meta) {
+        assert_eq!(
+            (event.amount_in, event.amount_left, event.amount_out),
+            (
+                quote.amount_in,
+                quote.amount_left,
+                quote.transfer_fee_excluded_out_amount
+            )
+        );
+        assert_eq!(
+            (event.transfer_fee_in, event.transfer_fee_out),
+            (quote.transfer_fee_in, quote.transfer_fee_out)
+        );
+        assert_eq!(
+            (
+                event.mm_fee,
+                event.protocol_fee,
+                event.limit_order_fee,
+                event.host_fee,
+                event.partner_fee,
+            ),
+            (
+                quote.mm_fee,
+                quote.protocol_fee,
+                quote.limit_order_fee,
+                quote.host_fee,
+                quote.partner_fee,
+            )
+        );
+        assert_eq!(
+            (event.post_sqrt_price, event.post_tick_id),
+            (quote.next_sqrt_price, quote.next_tick_id)
+        );
+        PartialFillEvent::Swap(event)
+    } else if let Some(event) = emitted_event::<EvtPoolUpdate>(&meta) {
+        assert_eq!(quote.amount_in, 0);
+        assert_eq!(
+            (event.pre_sqrt_price, event.pre_tick_id),
+            (
+                pool_before.pool.sqrt_price,
+                pool_before.pool.tick_current_id
+            )
+        );
+        assert_eq!(
+            (event.post_sqrt_price, event.post_tick_id),
+            (quote.next_sqrt_price, quote.next_tick_id)
+        );
+        PartialFillEvent::PoolUpdate
+    } else {
+        assert_eq!(quote.amount_in, 0);
+        assert_eq!(
+            (pool_after.pool.sqrt_price, pool_after.pool.tick_current_id),
+            (
+                pool_before.pool.sqrt_price,
+                pool_before.pool.tick_current_id
+            )
+        );
+        PartialFillEvent::None
+    };
+    (quote, event)
 }
 
 pub fn seed_ranges(center_tick: i32) -> [types::TickRange; 2] {

@@ -9,21 +9,18 @@ import {
   PublicKey,
   Transaction,
 } from "@solana/web3.js";
-import {
-  FailedTransactionMetadata,
-  LiteSVM,
-  type TransactionMetadata,
-} from "litesvm";
+import { FailedTransactionMetadata, type TransactionMetadata } from "litesvm";
 import {
   ACCESS_REGISTRY_PROGRAM_ID,
   createDlmmProProgram,
   DLMM_PRO_PROGRAM_ID,
   type DlmmProTypes,
 } from "../../src";
+import { LiteSVM } from "./litesvm";
 
 const helpersDir = path.dirname(fileURLToPath(import.meta.url));
 
-// tests/fixtures/dlmm_pro.so: dlmm-pro release 0.1.0 (4ac3a79), built with `--features local`.
+// tests/fixtures/dlmm_pro.so: dlmm-pro release 0.2.0 (a869c2f), built with `--features local`.
 function programSoPath(
   environmentVariable: string,
   fixtureName: string,

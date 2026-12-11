@@ -19,6 +19,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## commons [0.2.0] - [PR #30](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/30)
+
+### Added
+
+- Added `quote_partial_fill()` to quote the `swap_partial_fill` instruction of dlmm-pro 0.2.0.
+- Added `ActionGroup` and `CircuitBreaker::is_action_enabled()` to check whether the global circuit breaker leaves a group of instructions enabled.
+- Added `NothingFilled`, `InvalidRentReceiver`, `ActionDisabled`, `PoolAuthorityMustBeReadOnly` and `UnexpectedCircuitBreakerState` to `PoolError`.
+- Added the `solana-v3` and `solana-v4` features, which select the Solana crates `anchor-lang` and `anchor-spl` build against. `solana-v3` is the default; a crate on Anchor's `solana-v4` feature depends on commons with `default-features = false, features = ["solana-v4"]`.
+
+### Changed
+
+- Pinned to dlmm-pro 0.2.0. The `declare_program!(dlmm_pro)` types follow its IDL: `swap_partial_fill`, `initialize_circuit_breaker` and `set_circuit_breaker` are new, fifteen instructions take a `pool_authority` account, `create_operator_account` and `close_operator_account` no longer take `event_authority` and `program`, and `types::SwapParameters` is now `types::SwapExactInParameters`.
+- `tick_arrays_for_swap()` takes a `tick_id_limit`, which ends the selection at the tick array holding it. Pass `None` for an exact in swap.
+- `quote_exact_in()` now returns `AmountIsZero` when the input mint's transfer fee takes the whole input, as dlmm-pro 0.2.0 does.
+- Requires `anchor-lang` and `anchor-spl` 1.2.1 or later, up from 1.0.2, for the `solana-v3` and `solana-v4` features.
+
+## @meteora-ag/dlmm-pro-sdk [0.2.0] - [PR #30](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/30)
+
+### Added
+
+- Added function `swapPartialFill` for the `swap_partial_fill` instruction of dlmm-pro 0.2.0. It fills as much of the input as it can without moving the price past `tickIdLimit`, takes only that much from the swapper, and bounds the transfer and trading fees with `feeLimit`.
+- Added function `quotePartialFill` to quote a `swapPartialFill`. It returns the tick arrays the swap needs, and is also exported as a pure function over accounts already fetched.
+- Added `tickIdLimit` to `tickArraysForSwap`, which ends the selection at the tick array holding it.
+- Added function `fetchCircuitBreaker` to read the global circuit breaker, and `isActionEnabled` with `ActionGroup` to check whether it leaves a group of instructions enabled.
+- Added `OperatorPermission.CircuitBreaker`, the `CircuitBreaker`, `SwapPartialFillParameters` and `FeeLimit` types, and `NothingFilled`, `InvalidRentReceiver`, `ActionDisabled`, `PoolAuthorityMustBeReadOnly` and `UnexpectedCircuitBreakerState` to `PoolErrorCode`.
+
+### Changed
+
+- Updated the IDL to dlmm-pro 0.2.0. Fifteen instructions take a `poolAuthority` account, which the builders resolve, so transactions built with this version need the 0.2.0 program. `createOperatorAccount` and `closeOperatorAccount` no longer take `eventAuthority` and `program`.
+- Renamed the type `SwapParameters` to `SwapExactInParameters`, as in the IDL.
+- `MS_PER_SLOT` is now 200, which makes `MAX_SLOT_BUFFER` 12,960,000 and `MAX_VESTING_DURATION_SLOT` 1,576,800,000.
+- Pool creation now throws `InvalidParameters` for a dynamic fee `reductionFactor` of `MAX_BASIS_POINT`, which dlmm-pro 0.2.0 rejects.
+- `quoteExactIn` now throws `AmountIsZero` when the input mint's transfer fee takes the whole input, as dlmm-pro 0.2.0 does.
+- Rebuilt the LiteSVM test fixture `tests/fixtures/dlmm_pro.so` from dlmm-pro 0.2.0. The tests now run on litesvm 1.6.1, which loads its SBPF v3 binary.
+
 ## @meteora-ag/dlmm-pro-sdk [0.1.4] - [PR #29](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/29)
 
 ### Changed
