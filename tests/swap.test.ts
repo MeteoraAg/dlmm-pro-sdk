@@ -309,6 +309,33 @@ describe("swap", () => {
       expect(await priceOf(gapped)).toEqual(priceAt(20, 20));
     });
 
+    it("creates the user's associated token accounts for a wallet that holds neither token", async () => {
+      const empty = await initializeStaticPool(svm, client, market);
+      const user = createAndFundWallet(svm);
+
+      for (const [tickId, tickCurrentId] of [
+        [300, 300],
+        [-300, -301],
+      ]) {
+        const { tx } = await client.pool.syncPoolPrice({
+          pool: empty,
+          user: user.publicKey,
+          tickId,
+        });
+        sendTransaction(svm, tx, [user]);
+        expect(await priceOf(empty)).toEqual(priceAt(tickId, tickCurrentId));
+      }
+
+      for (const mint of [market.tokenXMint, market.tokenYMint]) {
+        expect(
+          accountExists(
+            svm,
+            getAssociatedTokenAddressSync(mint, user.publicKey),
+          ),
+        ).toBe(true);
+      }
+    });
+
     it("stops on liquidity, which takes the one unit it offers", async () => {
       const seeded = await initializeStaticPool(svm, client, market);
       await seedPoolLiquidity(svm, client, market, seeded);

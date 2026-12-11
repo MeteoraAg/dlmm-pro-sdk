@@ -1,6 +1,7 @@
 import { BN, type IdlEvents } from "@coral-xyz/anchor";
 import {
   ExtensionType,
+  getAssociatedTokenAddressSync,
   MintLayout,
   NATIVE_MINT,
   TOKEN_2022_PROGRAM_ID,
@@ -29,6 +30,7 @@ import {
 import {
   accountExists,
   big,
+  createAndFundWallet,
   createFundedMarket,
   createSvmConnection,
   createToken2022Mint,
@@ -828,23 +830,25 @@ describe("limit orders", () => {
       tickId: number;
       amount?: BN;
       maxTickArrays?: number;
+      owner?: Keypair;
     }) {
+      const { owner = market.swapper, ...order } = args;
       const nftMint = Keypair.generate();
       const built = await client.limitOrder.openCrossedLimitOrder({
-        ...args,
+        ...order,
         nftMint: nftMint.publicKey,
-        owner: market.swapper.publicKey,
-        payer: market.swapper.publicKey,
+        owner: owner.publicKey,
+        payer: owner.publicKey,
         amount: args.amount ?? amount,
       });
-      return { ...built, nftMint };
+      return { ...built, nftMint, owner };
     }
     type Crossed = Awaited<ReturnType<typeof buildCrossed>>;
     const send = (built: Crossed) =>
       sendTransaction(
         svm,
         built.tx,
-        built.limitOrder ? [market.swapper, built.nftMint] : [market.swapper],
+        built.limitOrder ? [built.owner, built.nftMint] : [built.owner],
       );
     const tickOf = async (pool: PublicKey) =>
       (await client.state.fetchPool(pool)).tickCurrentId;
@@ -1044,7 +1048,7 @@ describe("limit orders", () => {
       );
     });
 
-    it("wraps SOL once for both instructions when the owner holds wrapped SOL", async () => {
+    it("creates the token accounts and wraps SOL once for both instructions", async () => {
       const nativeMint = Buffer.alloc(MintLayout.span);
       MintLayout.encode(
         {
@@ -1066,10 +1070,6 @@ describe("limit orders", () => {
         owner: TOKEN_PROGRAM_ID,
         executable: false,
       });
-      const pool = await initializeStaticPool(svm, client, {
-        ...market,
-        tokenYMint: NATIVE_MINT,
-      });
       const wrapped = getOrCreateAssociatedTokenAccount(
         svm,
         market.payer,
@@ -1084,14 +1084,38 @@ describe("limit orders", () => {
         [market.swapper],
       );
 
-      const built = await buildCrossed({ pool, isAskSide: false, tickId: 300 });
-      send(built);
+      // One owner holds wrapped SOL already, the other nothing but SOL.
+      for (const owner of [market.swapper, createAndFundWallet(svm)]) {
+        const pool = await initializeStaticPool(svm, client, {
+          ...market,
+          tokenYMint: NATIVE_MINT,
+        });
 
-      expect(await tickOf(pool)).toBe(300);
-      expect(await resting(built)).toEqual([
-        { tickId: 300, amount: rest(built) },
-      ]);
-      expect(accountExists(svm, wrapped)).toBe(false);
+        const built = await buildCrossed({
+          pool,
+          isAskSide: false,
+          tickId: 300,
+          owner,
+        });
+        send(built);
+
+        expect(await tickOf(pool)).toBe(300);
+        expect(await resting(built)).toEqual([
+          { tickId: 300, amount: rest(built) },
+        ]);
+        expect(
+          accountExists(
+            svm,
+            getAssociatedTokenAddressSync(market.tokenXMint, owner.publicKey),
+          ),
+        ).toBe(true);
+        expect(
+          accountExists(
+            svm,
+            getAssociatedTokenAddressSync(NATIVE_MINT, owner.publicKey),
+          ),
+        ).toBe(false);
+      }
     });
 
     it("rejects a zero amount and a tick an order cannot rest on", async () => {
