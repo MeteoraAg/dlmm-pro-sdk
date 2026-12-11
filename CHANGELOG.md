@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `quote_exact_in()` now returns `AmountIsZero` when the input mint's transfer fee takes the whole input, as dlmm-pro 0.2.0 does.
 - Requires `anchor-lang` and `anchor-spl` 1.2.1 or later, up from 1.0.2, for the `solana-v3` and `solana-v4` features.
 
-## @meteora-ag/dlmm-pro-sdk [0.2.0] - [PR #30](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/30)
+## @meteora-ag/dlmm-pro-sdk [0.2.0] - [PR #30](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/30), [PR #31](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/31)
 
 ### Added
 
