@@ -12,6 +12,7 @@
   - [swap](#swap)
   - [quotePartialFill](#quotepartialfill)
   - [swapPartialFill](#swappartialfill)
+  - [syncPoolPrice](#syncpoolprice)
   - [initializePoolWithStaticConfig](#initializepoolwithstaticconfig)
   - [initializePoolWithDynamicConfig](#initializepoolwithdynamicconfig)
   - [initializeLaunchPool](#initializelaunchpool)
@@ -558,6 +559,69 @@ await sendAndConfirmTransaction(connection, tx, [user]);
 - Throws `AmountIsZero` for a zero `inputAmount`, and `InvalidParameters`
   for a `tickIdLimit` outside `MIN_TICK_ID..=MAX_TICK_ID` or a fee limit that
   does not fit its integer type.
+
+---
+
+### syncPoolPrice
+
+Builds a `swapPartialFill` that moves the price to a tick through a range
+without liquidity, without a trade.
+
+**Function**
+
+```typescript
+syncPoolPrice(params: {
+  pool: PublicKey;
+  user: PublicKey;
+  tickId: number;
+}): Promise<{ tx: Transaction }>
+```
+
+**Parameters**
+
+```typescript
+pool: PublicKey; // Pool address
+user: PublicKey; // Any wallet the pool lets swap
+tickId: number; // Tick whose sqrt price the pool moves to
+```
+
+**Returns**
+
+`{ tx }`. Signer: `user`.
+
+**Example**
+
+```typescript
+// Move a pool without liquidity to the price of tick -120.
+const { tx } = await client.pool.syncPoolPrice({
+  pool,
+  user: user.publicKey,
+  tickId: -120,
+});
+await sendAndConfirmTransaction(connection, tx, [user]);
+```
+
+**Notes**
+
+- The price ends on the sqrt price of `tickId`, with `tickCurrentId` at
+  `tickId - 1` when the price moved down and at `tickId` when it moved up.
+  `tickId` is in `MIN_TICK_ID..=MAX_TICK_ID` and need not be a multiple of
+  the pool's tick spacing.
+- The swap offers the least input the program takes: one unit of the token
+  sold in that direction, plus the mint's transfer fee on it. A range without
+  liquidity costs nothing to cross, so no token moves and the program emits
+  `EvtPoolUpdate`.
+- Liquidity or a limit order between the price and `tickId` takes that input
+  and the price stops there. `quotePartialFill` with the same `tickIdLimit`
+  shows where the price ends.
+- With the price already on the sqrt price of `tickId`, the transaction
+  succeeds without changing the pool.
+- The pool treats the move as a swap. `user` must be allowed to swap, and the
+  move is recorded in the oracle, counts as volatility for the dynamic fee,
+  and can change a market cap scheduler base fee or reach a BondingCurve
+  activation target.
+- Throws `InvalidParameters` for a `tickId` outside
+  `MIN_TICK_ID..=MAX_TICK_ID`.
 
 ---
 

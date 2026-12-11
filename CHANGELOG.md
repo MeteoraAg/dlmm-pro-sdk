@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added function `swapPartialFill` for the `swap_partial_fill` instruction of dlmm-pro 0.2.0. It fills as much of the input as it can without moving the price past `tickIdLimit`, takes only that much from the swapper, and bounds the transfer and trading fees with `feeLimit`.
 - Added function `quotePartialFill` to quote a `swapPartialFill`. It returns the tick arrays the swap needs, and is also exported as a pure function over accounts already fetched.
 - Added `tickIdLimit` to `tickArraysForSwap`, which ends the selection at the tick array holding it.
+- Added function `syncPoolPrice` to move a pool's price to a tick through a range without liquidity. It builds a `swapPartialFill` of the least input the program takes, limited to that tick.
 - Added function `fetchCircuitBreaker` to read the global circuit breaker, and `isActionEnabled` with `ActionGroup` to check whether it leaves a group of instructions enabled.
 - Added `OperatorPermission.CircuitBreaker`, the `CircuitBreaker`, `SwapPartialFillParameters` and `FeeLimit` types, and `NothingFilled`, `InvalidRentReceiver`, `ActionDisabled`, `PoolAuthorityMustBeReadOnly` and `UnexpectedCircuitBreakerState` to `PoolErrorCode`.
 
