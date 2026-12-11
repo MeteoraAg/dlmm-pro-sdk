@@ -60,5 +60,16 @@ describe("circuit breaker", () => {
     await expect(
       pushPrice(svm, client, market, pool, "up", new BN(1_000)),
     ).rejects.toThrow("ActionDisabled");
+
+    await setCircuitBreaker(svm, connection, {
+      signer: market.operator,
+      disabledActions: new BN(1).shln(ActionGroup.AddLiquidity),
+      expectedNonce: circuitBreaker!.nonce,
+    });
+    // The other way round: the swap goes through; adding liquidity does not.
+    await pushPrice(svm, client, market, pool, "up", new BN(1_000));
+    await expect(seedPoolLiquidity(svm, client, market, pool)).rejects.toThrow(
+      "ActionDisabled",
+    );
   });
 });

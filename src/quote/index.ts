@@ -420,13 +420,20 @@ function initializeTick(tickId: number): DecodedTick {
   };
 }
 
+function getSwapCurrentPoint(params: QuoteExactInParams): BN {
+  const { pool, currentSlot, currentTimestamp } = params;
+  return getCurrentPoint(pool.activationType, currentSlot, currentTimestamp);
+}
+
 function validateSwap(params: QuoteExactInParams): void {
   const {
     poolAddress,
     pool,
+    poolActivation,
     bitmapExtension,
     inputAmount,
     swapForY,
+    swapper,
     inputMint,
     outputMint,
   } = params;
@@ -454,13 +461,9 @@ function validateSwap(params: QuoteExactInParams): void {
 
   validatePoolCanSwap(
     pool,
-    params.poolActivation,
-    params.swapper,
-    getCurrentPoint(
-      pool.activationType,
-      params.currentSlot,
-      params.currentTimestamp,
-    ),
+    poolActivation,
+    swapper,
+    getSwapCurrentPoint(params),
   );
 }
 
@@ -480,17 +483,12 @@ function swapWithPool(
     inputAmount,
     swapForY,
     hasReferral,
-    currentSlot,
     currentTimestamp,
     epoch,
     inputMint,
   } = params;
 
-  const currentPoint = getCurrentPoint(
-    pool.activationType,
-    currentSlot,
-    currentTimestamp,
-  );
+  const currentPoint = getSwapCurrentPoint(params);
   const feeSetting = getFeeSetting(pool, swapForY, hasReferral);
 
   const { amount: transferFeeExcludedInputAmount, transferFee: transferFeeIn } =

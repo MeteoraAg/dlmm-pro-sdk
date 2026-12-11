@@ -349,7 +349,7 @@ type SwapParams = {
     minimumOutputAmount: BN; // Least the swapper accepts, after the output mint's transfer fee
   };
   userTokenIn?: PublicKey; // Pays the input. Default: user's associated token account
-  userTokenOut?: PublicKey; // Receives the output; its mint sets the direction. Default: user's associated token account
+  userTokenOut?: PublicKey; // Receives the output. Default: user's associated token account
   tokenXProgram?: PublicKey; // Default from the pool's token flag
   tokenYProgram?: PublicKey; // Default from the pool's token flag
   tickArrayBitmapExtension?: PublicKey | null; // Default: the pool's extension when it has one
@@ -3090,7 +3090,6 @@ const quote = quotePartialFill({
   that `swapPartialFill` emits against the same accounts and clock; a swap
   that takes no input emits no `EvtSwap`. The inputs are not modified, so
   quote consecutive swaps from fresh account state.
-- `minimumOutputAmount` and `feeLimit` are not applied.
 - Throws as `client.pool.quotePartialFill` and `quoteExactIn` (pure).
 
 ---

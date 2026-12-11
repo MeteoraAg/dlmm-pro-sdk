@@ -321,7 +321,7 @@ export function tickArraysForSwap(args: {
 
   const tickIdLimit = args.tickIdLimit ?? null;
   assertTickIdLimit(tickIdLimit);
-  const lastIndex =
+  const tickIdLimitArrayIndex =
     tickIdLimit === null
       ? null
       : tickIndexFromId(tickIdLimit, args.poolState.tickSpacing);
@@ -335,8 +335,10 @@ export function tickArraysForSwap(args: {
   );
   while (index !== null) {
     if (
-      lastIndex !== null &&
-      (args.swapForY ? index < lastIndex : index > lastIndex)
+      tickIdLimitArrayIndex !== null &&
+      (args.swapForY
+        ? index < tickIdLimitArrayIndex
+        : index > tickIdLimitArrayIndex)
     ) {
       break;
     }
