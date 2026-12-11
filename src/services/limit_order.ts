@@ -1,6 +1,7 @@
-import type { PublicKey, Transaction, AccountMeta } from "@solana/web3.js";
+import { Transaction, type AccountMeta, type PublicKey } from "@solana/web3.js";
 import BN from "bn.js";
 import { LIMIT_ORDER_MAX_TICK, MAX_TICK_ID, MIN_TICK_ID } from "../constants";
+import type { DlmmProClientContext } from "../dlmm_pro";
 import { PoolError } from "../errors";
 import {
   bitmapExtensionForTickArrays,
@@ -12,14 +13,27 @@ import {
   getTokenProgram,
   isUsableTickId,
   MAX_LIMIT_ORDER_DELEGATE_PERMISSION,
+  readClock,
+  readTransferFeeMint,
   reserveTransferLegs,
   resolveInstructionHooks,
   tickArrayMetas,
   tickArraysForTickIds,
   tickIndexFromId,
 } from "../helpers";
-import { assertI32, assertU64, isIntegerIn } from "../helpers/validation";
-import type { OpenLimitOrderParameters } from "../types";
+import {
+  assertI32,
+  assertTickIdLimit,
+  assertU64,
+  isIntegerIn,
+} from "../helpers/validation";
+import {
+  calculateTransferFeeExcludedAmount,
+  calculateTransferFeeIncludedAmount,
+  type QuotePartialFillResult,
+} from "../quote";
+import type { FeeLimit, OpenLimitOrderParameters } from "../types";
+import { PoolService } from "./pool";
 import { DlmmProProgram } from "./program";
 
 /** Tick array indexes the order's ticks land in; for a relative order, every one its band can resolve them to. */
@@ -71,6 +85,13 @@ function assertCancelTickIds(tickIds: number[]): void {
 }
 
 export class LimitOrderService extends DlmmProProgram {
+  private readonly pool: PoolService;
+
+  constructor(client: DlmmProClientContext) {
+    super(client);
+    this.pool = new PoolService(client);
+  }
+
   /** The `nftMint` keypair must co-sign the transaction. */
   async openLimitOrder(params: {
     pool: PublicKey;
@@ -237,6 +258,158 @@ export class LimitOrderService extends DlmmProProgram {
 
     tx.feePayer = params.payer;
     return { tx, limitOrder, nftAccount };
+  }
+
+  /**
+   * A limit order that crosses the price, in one transaction: a
+   * `swapPartialFill` up to `tickId`, then an order on `tickId` for the rest
+   * of `amount`. The order is sized from a quote, so the swap is offered one
+   * unit more than the quote fills and no more. When more liquidity sits
+   * before the tick at execution, the price stops short of it, the program
+   * rejects the order and the transaction reverts. The `nftMint` keypair must
+   * co-sign when `limitOrder` is returned.
+   */
+  async openCrossedLimitOrder(params: {
+    pool: PublicKey;
+    nftMint: PublicKey;
+    owner: PublicKey;
+    payer: PublicKey;
+    isAskSide: boolean;
+    /** Most the owner spends, transfer fee included. */
+    amount: BN;
+    /** A usable tick id: the swap stops on it and the order rests on it. */
+    tickId: number;
+    /** Least the swap pays out; defaults to no minimum. */
+    minimumOutputAmount?: BN;
+    /** Defaults to no bound. */
+    feeLimit?: FeeLimit;
+    /** Initialized tick arrays the swap loads; default 3. */
+    maxTickArrays?: number;
+  }): Promise<{
+    tx: Transaction;
+    /** `null` when the swap fills the whole amount. */
+    limitOrder: PublicKey | null;
+    nftAccount: PublicKey | null;
+    quote: QuotePartialFillResult;
+  }> {
+    const { isAskSide, amount, tickId } = params;
+    assertU64(amount, "amount");
+    if (amount.isZero()) {
+      throw PoolError.amountIsZero();
+    }
+    assertTickIdLimit(tickId);
+    const pool = await this.state.fetchPool(params.pool);
+    if (!isUsableTickId(tickId, pool.tickSpacing)) {
+      throw PoolError.invalidParameters("tickId must be a usable tick id");
+    }
+    const [inputMint, outputMint] = isAskSide
+      ? [pool.tokenXMint, pool.tokenYMint]
+      : [pool.tokenYMint, pool.tokenXMint];
+    const [inputFlag, outputFlag] = isAskSide
+      ? [pool.tokenXFlag, pool.tokenYFlag]
+      : [pool.tokenYFlag, pool.tokenXFlag];
+    const [quoted, transferFeeMint, { epoch }, tokens] = await Promise.all([
+      this.pool.quotePartialFill({
+        pool: params.pool,
+        inputAmount: amount,
+        swapForY: isAskSide,
+        tickIdLimit: tickId,
+        swapper: params.owner,
+        maxTickArrays: params.maxTickArrays,
+      }),
+      readTransferFeeMint(this.connection, inputMint, this.commitment),
+      readClock(this.connection, this.commitment),
+      this.prepareTokenAccounts({
+        payer: params.payer,
+        owner: params.owner,
+        tokens: [
+          {
+            mint: inputMint,
+            tokenProgram: getTokenProgram(inputFlag),
+            wrapAmount: amount,
+          },
+          { mint: outputMint, tokenProgram: getTokenProgram(outputFlag) },
+        ],
+      }),
+    ]);
+    const { quote } = quoted;
+    const [userTokenIn, userTokenOut] = tokens.accounts;
+
+    // The unit past the quoted fill is what moves the price over a last
+    // stretch without liquidity. The order takes the rest of `amount`.
+    let swapAmount = amount;
+    let orderAmount = new BN(0);
+    if (!quote.amountLeft.isZero()) {
+      const offered = calculateTransferFeeIncludedAmount(
+        transferFeeMint,
+        epoch,
+        quote.amountIn.sub(quote.transferFeeIn).addn(1),
+      ).amount;
+      if (offered.lt(amount)) {
+        swapAmount = offered;
+        orderAmount = calculateTransferFeeExcludedAmount(
+          transferFeeMint,
+          epoch,
+          amount.sub(offered),
+        ).amount;
+      }
+    }
+
+    const swap = await this.pool.swapPartialFill({
+      pool: params.pool,
+      tokenXMint: pool.tokenXMint,
+      tokenYMint: pool.tokenYMint,
+      userTokenIn,
+      userTokenOut,
+      user: params.owner,
+      swapForY: isAskSide,
+      tickArrays: quoted.tickArrays,
+      tickArrayBitmapExtension: quoted.tickArrayBitmapExtension,
+      parameters: {
+        inputAmount: swapAmount,
+        minimumOutputAmount: params.minimumOutputAmount ?? new BN(0),
+        tickIdLimit: tickId,
+        feeLimit: params.feeLimit ?? {
+          maxTransferFeeInputMintBps: null,
+          maxTransferFeeOutputMintBps: null,
+          maxTradingFeeNumerator: null,
+        },
+      },
+    });
+    const order = orderAmount.isZero()
+      ? null
+      : await this.openLimitOrder({
+          pool: params.pool,
+          nftMint: params.nftMint,
+          owner: params.owner,
+          payer: params.payer,
+          tokenMint: inputMint,
+          userToken: userTokenIn,
+          parameters: {
+            isAskSide,
+            maxAmount: amount.sub(swapAmount),
+            relativeTick: null,
+            ticks: [{ id: tickId, amount: orderAmount }],
+          },
+        });
+
+    // One preparation of the token accounts serves both instructions, in
+    // place of each builder's own.
+    const programInstructions = (built: Transaction) =>
+      built.instructions.filter((ix) => ix.programId.equals(this.programId));
+    const tx = new Transaction().add(
+      ...tokens.preInstructions,
+      ...programInstructions(swap.tx),
+      ...(order ? programInstructions(order.tx) : []),
+      ...tokens.postInstructions,
+    );
+    tx.feePayer = params.payer;
+    return {
+      tx,
+      limitOrder: order?.limitOrder ?? null,
+      nftAccount: order?.nftAccount ?? null,
+      quote,
+    };
   }
 
   async cancelLimitOrder(params: {
