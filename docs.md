@@ -2247,6 +2247,9 @@ await sendAndConfirmTransaction(
 - With the price already on or past `tickId`, the swap does nothing and the
   transaction is a plain order on that tick. A `minimumOutputAmount` above 0
   fails in that case.
+- The swap loads the tick arrays the quote read, `maxTickArrays` of them
+  with liquidity at most. When more lie before `tickId`, `quote.nextTickId`
+  stops short of it and the transaction reverts, so raise `maxTickArrays`.
 - The token accounts are prepared once for both instructions: missing
   associated token accounts are created, and native SOL is wrapped up to
   `amount` and unwrapped after the order.

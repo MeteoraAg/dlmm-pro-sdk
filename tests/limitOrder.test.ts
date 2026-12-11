@@ -827,6 +827,7 @@ describe("limit orders", () => {
       isAskSide: boolean;
       tickId: number;
       amount?: BN;
+      maxTickArrays?: number;
     }) {
       const nftMint = Keypair.generate();
       const built = await client.limitOrder.openCrossedLimitOrder({
@@ -973,6 +974,35 @@ describe("limit orders", () => {
 
       expect(await tickOf(pool)).toBe(0);
       expect(getTokenAmount(svm, market.swapperTokenY).eq(before)).toBe(true);
+    });
+
+    it("reverts when the tick lies past the tick arrays the swap loads", async () => {
+      const pool = await initializeStaticPool(svm, client, market);
+      await openFundedPosition(svm, client, market, pool, [
+        { tickLowerId: -10, tickUpperId: 100 },
+        { tickLowerId: 130, tickUpperId: 250 },
+      ]);
+      const args = {
+        pool,
+        isAskSide: false,
+        tickId: 200,
+        amount: new BN(1_000_000_000),
+      };
+
+      const short = await buildCrossed({ ...args, maxTickArrays: 1 });
+      expect(short.quote.nextTickId).toBeLessThan(200);
+      sendTransactionExpectingError(
+        svm,
+        short.tx,
+        [market.swapper, short.nftMint],
+        "InvalidParameters",
+      );
+      expect(await tickOf(pool)).toBe(0);
+
+      const built = await buildCrossed(args);
+      expect(built.quote.nextTickId).toBe(200);
+      send(built);
+      expect(await tickOf(pool)).toBe(200);
     });
 
     it("sizes the swap and the order for the input mint's transfer fee", async () => {
