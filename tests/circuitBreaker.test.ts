@@ -2,6 +2,7 @@ import { BN } from "@coral-xyz/anchor";
 import { describe, expect, it } from "vitest";
 import {
   ActionGroup,
+  derivePoolAuthority,
   DlmmProClient,
   isActionEnabled,
   OperatorPermission,
@@ -32,6 +33,9 @@ describe("circuit breaker", () => {
     });
     const pool = await initializeStaticPool(svm, client, market);
 
+    expect(await client.state.fetchCircuitBreaker()).toBeNull();
+    // With lamports the pool authority exists, as a system account.
+    svm.airdrop(derivePoolAuthority(), 1_000_000n);
     expect(await client.state.fetchCircuitBreaker()).toBeNull();
     expect(isActionEnabled(null, ActionGroup.Swap)).toBe(true);
 

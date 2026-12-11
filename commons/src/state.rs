@@ -35,6 +35,7 @@ pub const TICK_ARRAY_BITMAP_EXTENSION_INIT_SPACE: usize = 800;
 pub const STATIC_CONFIG_INIT_SPACE: usize = 120;
 pub const DYNAMIC_CONFIG_INIT_SPACE: usize = 80;
 pub const OPERATOR_INIT_SPACE: usize = 48;
+pub const CIRCUIT_BREAKER_INIT_SPACE: usize = 64;
 
 /// Little-endian u16 stored without alignment requirements.
 #[repr(C)]
@@ -873,5 +874,6 @@ mod tests {
         assert_eq!(size_of::<StaticConfig>(), STATIC_CONFIG_INIT_SPACE);
         assert_eq!(size_of::<DynamicConfig>(), DYNAMIC_CONFIG_INIT_SPACE);
         assert_eq!(size_of::<Operator>(), OPERATOR_INIT_SPACE);
+        assert_eq!(size_of::<CircuitBreaker>(), CIRCUIT_BREAKER_INIT_SPACE);
     }
 }

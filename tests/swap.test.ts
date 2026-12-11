@@ -187,6 +187,8 @@ describe("swap", () => {
     it("rejects parameters outside the instruction's ranges", async () => {
       const { feeLimit } = parameters;
       for (const overrides of [
+        { inputAmount: U64_MAX.addn(1) },
+        { minimumOutputAmount: new BN(-1) },
         { tickIdLimit: MIN_TICK_ID - 1 },
         { tickIdLimit: MAX_TICK_ID + 1 },
         { tickIdLimit: 0.5 },

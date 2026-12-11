@@ -1,6 +1,6 @@
 //! Quote-vs-execution parity: set up a pool in LiteSVM with the real program
-//! binary, quote with `quote_exact_in`, execute the `swap` instruction, and
-//! assert the quote matches what the program did.
+//! binary, quote with `quote_exact_in` or `quote_partial_fill`, execute `swap`
+//! or `swap_partial_fill`, and assert the quote matches what the program did.
 
 use crate::common::*;
 use anchor_lang::solana_program::pubkey::Pubkey;
@@ -376,7 +376,7 @@ fn quote_partial_fill_without_limit_refunds_what_the_liquidity_cannot_fill() {
 }
 
 #[test]
-fn quote_partial_fill_is_a_no_op_once_the_limit_is_reached() {
+fn quote_partial_fill_is_a_no_op_once_the_limit_is_crossed() {
     let mut market = create_funded_market();
     let pool = partial_fill_pool(&mut market, 0);
 
@@ -410,7 +410,7 @@ fn quote_partial_fill_without_limit_fails_when_nothing_is_filled() {
 }
 
 #[test]
-fn quote_partial_fill_reports_the_transfer_fee_on_the_refunded_input() {
+fn quote_partial_fill_recomputes_the_transfer_fee_for_the_input_it_takes() {
     let mut market = create_funded_market_with_transfer_fee_x();
     let pool = partial_fill_pool(&mut market, 0);
 

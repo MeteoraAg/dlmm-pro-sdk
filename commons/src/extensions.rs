@@ -691,8 +691,8 @@ mod circuit_breaker_tests {
     #[test]
     fn circuit_breaker_disables_only_the_set_groups() {
         let circuit_breaker = CircuitBreaker {
-            disabled_actions: 1 << u8::from(ActionGroup::Swap)
-                | 1 << u8::from(ActionGroup::Maintenance),
+            // The program's bits for Swap and Maintenance.
+            disabled_actions: 1 | 1 << 10,
             ..Default::default()
         };
         assert!(!circuit_breaker.is_action_enabled(ActionGroup::Swap));

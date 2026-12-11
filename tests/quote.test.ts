@@ -1115,7 +1115,7 @@ describe("quotePartialFill matches on-chain swapPartialFill", () => {
     expect(quote.nextLiquidity.toString()).toBe("0");
   });
 
-  it("leaving the pool untouched once the price is at the limit", async () => {
+  it("leaving the pool untouched once the limit is crossed", async () => {
     const { svm, client, market, pool } = await seededPool();
 
     const { quote, meta } = await executeQuotedPartialFill(
@@ -1197,7 +1197,47 @@ describe("quotePartialFill matches on-chain swapPartialFill", () => {
     sendTransactionExpectingError(svm, tx, [market.swapper], "NothingFilled");
   });
 
-  it("with a token-2022 transfer fee on the refunded input", async () => {
+  it("failing with LiquidityIsZero when no tick array ahead holds liquidity", async () => {
+    const svm = initializeSVM();
+    const client = new DlmmProClient(createSvmConnection(svm));
+    const market = await createFundedMarket({ svm, client });
+    const pool = await initializeStaticPool(svm, client, market);
+    // The only liquidity sits in the tick array above the current one.
+    await openFundedPosition(svm, client, market, pool, [
+      { tickLowerId: 130, tickUpperId: 200 },
+    ]);
+
+    const inputAmount = new BN(1_000);
+    await expect(
+      client.pool.quotePartialFill({
+        pool,
+        inputAmount,
+        swapForY: true,
+        tickIdLimit: null,
+        swapper: market.swapper.publicKey,
+      }),
+    ).rejects.toMatchObject({ code: PoolErrorCode.LiquidityIsZero });
+
+    const { tx } = await client.pool.swapPartialFill({
+      pool,
+      tokenXMint: market.tokenXMint,
+      tokenYMint: market.tokenYMint,
+      userTokenIn: market.swapperTokenX,
+      userTokenOut: market.swapperTokenY,
+      user: market.swapper.publicKey,
+      swapForY: true,
+      parameters: {
+        inputAmount,
+        minimumOutputAmount: new BN(0),
+        tickIdLimit: null,
+        feeLimit: NO_FEE_LIMIT,
+      },
+      tickArrays: [],
+    });
+    sendTransactionExpectingError(svm, tx, [market.swapper], "LiquidityIsZero");
+  });
+
+  it("with a token-2022 transfer fee recomputed for the input it takes", async () => {
     const svm = initializeSVM();
     const client = new DlmmProClient(createSvmConnection(svm));
     const market = await createFundedMarket({ svm, client });

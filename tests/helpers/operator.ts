@@ -5,7 +5,6 @@
  */
 import type { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import BN from "bn.js";
-import type { LiteSVM } from "./litesvm";
 import {
   createDlmmProProgram,
   deriveDynamicConfig,
@@ -19,6 +18,7 @@ import type {
   StaticConfigParameters,
 } from "../../src";
 import { OPERATOR_PERMISSION_COUNT } from "./constants";
+import type { LiteSVM } from "./litesvm";
 import { defaultStaticConfigArgs } from "./setup";
 import { sendTransaction } from "./svm";
 

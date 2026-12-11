@@ -155,7 +155,8 @@ export type QuoteExactInResult = QuoteOutcome & {
 export type QuotePartialFillResult = QuoteOutcome & {
   /**
    * Input taken from the user, before `transferFeeIn`, as `EvtSwap.amountIn`.
-   * Zero when the swap only moves the price, or does nothing.
+   * Zero when the swap only moves the price, or does nothing; the program
+   * emits no `EvtSwap` then.
    */
   amountIn: BN;
   /** Input mint transfer fee on `amountIn`, as `EvtSwap.transferFeeIn`. */
@@ -671,8 +672,9 @@ function swapWithPool(
     )
   ) {
     const limitTick = initializeTick(tickIdLimit);
-    // Moving the price without active liquidity is free. A fee on the input
-    // would otherwise round up to the whole remainder and be charged.
+    // Without active liquidity, or with the price already on the limit tick,
+    // this step fills nothing and is free. A fee on the input that rounds up to
+    // the whole remainder would otherwise be charged instead of refunded.
     const isFreeMove =
       currentLiquidity.isZero() || currentSqrtPrice.eq(limitTick.sqrtPrice);
     swapWithTick(limitTick, isFreeMove ? new BN(0) : tradingFeeNumerator);
@@ -748,7 +750,8 @@ export function quotePartialFill(
   assertTickIdLimit(tickIdLimit);
   validateSwap(params);
 
-  // The price already reached tickIdLimit: the program leaves the pool as is.
+  // tickIdLimit is already crossed in this direction: the program leaves the
+  // pool as is.
   if (
     tickIdLimit !== null &&
     !isNextTickId(swapForY, tickIdLimit, pool.tickCurrentId)

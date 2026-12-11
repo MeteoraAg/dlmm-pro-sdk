@@ -92,7 +92,7 @@ export class LiteSVM {
     tx: Transaction,
   ): TransactionMetadata | FailedTransactionMetadata {
     const wire = tx.serialize({
-      requireAllSignatures: false,
+      requireAllSignatures: true,
       verifySignatures: false,
     });
     return this.inner.sendTransaction(transactionDecoder.decode(wire));

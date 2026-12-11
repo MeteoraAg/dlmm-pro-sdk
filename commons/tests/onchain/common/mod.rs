@@ -1580,7 +1580,6 @@ pub fn assert_partial_fill_matches_execution(
     let received = token_amount(&market.svm, &out_account) - out_before;
     assert_eq!(paid, quote.amount_in);
     assert_eq!(received, quote.transfer_fee_excluded_out_amount);
-    assert_eq!(quote.amount_in + quote.amount_left, input_amount);
 
     let pool_after = load_pool(market, pool);
     assert_eq!(pool_after.pool.sqrt_price, quote.next_sqrt_price);

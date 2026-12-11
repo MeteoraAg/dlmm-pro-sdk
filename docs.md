@@ -457,9 +457,10 @@ const { quote, tickArrays, tickArrayBitmapExtension } =
   more than `maxTickArrays` arrays with liquidity lie on the way, the swap
   stops on the last one loaded and `nextTickId` falls short of the limit;
   raise `maxTickArrays` or swap again.
-- A price already at `tickIdLimit` quotes `amountIn` zero and an unchanged
-  pool. A range without liquidity costs nothing to cross, so a quote can move
-  the price with `amountIn` zero.
+- A `tickCurrentId` already below `tickIdLimit` when `swapForY`, or at or
+  above it otherwise, quotes `amountIn` zero and an unchanged pool. A range
+  without liquidity costs nothing to cross, so a quote can move the price
+  with `amountIn` zero.
 - With `tickIdLimit` `null` the swap fills as far as the loaded tick arrays
   reach. It throws `NothingFilled` when they fill nothing, and
   `LiquidityIsZero` when no initialized tick array lies in the swap
@@ -543,8 +544,9 @@ await sendAndConfirmTransaction(connection, tx, [user]);
   `tickIdLimit - 1` when `swapForY` and at `tickIdLimit` otherwise, so a
   limit order can then be opened at `tickIdLimit`. Read `tickCurrentId`
   before opening it.
-- When the price is already at `tickIdLimit`, the transaction succeeds
-  without changing the pool, and `minimumOutputAmount` must be zero.
+- With `tickCurrentId` already below `tickIdLimit` when `swapForY`, or at or
+  above it otherwise, the transaction succeeds without changing the pool, and
+  `minimumOutputAmount` must be zero.
 - A swap that only moves the price through a range without liquidity
   transfers nothing and emits `EvtPoolUpdate` in place of `EvtSwap`.
 - With `tickIdLimit` `null` the swap must take at least one unit of input.
@@ -2529,12 +2531,13 @@ params: {
 ## State Functions
 
 `client.state` fetches and decodes program accounts at the client's
-commitment. Each method throws an `Error` when the account does not exist or
-is not owned by the program. The `fetch*` methods return the Anchor-decoded
-account; pool, position-array, tick-array, limit-order, and oracle accounts
-also carry a variable tail that the `*With*` and `decode*` methods decode.
-`withReward` must match the pool's liquidity-mining extension, because it
-changes the size of each position and tick.
+commitment. Each method except `fetchCircuitBreaker` throws an `Error` when
+the account does not exist or is not owned by the program. The `fetch*`
+methods return the Anchor-decoded account; pool, position-array, tick-array,
+limit-order, and oracle accounts also carry a variable tail that the `*With*`
+and `decode*` methods decode. `withReward` must match the pool's
+liquidity-mining extension, because it changes the size of each position and
+tick.
 
 ### fetchPool
 
@@ -3084,9 +3087,9 @@ const quote = quotePartialFill({
 
 - `client.pool.quotePartialFill` does the reads for you.
 - `amountIn`, `transferFeeIn` and `amountLeft` are those of the `EvtSwap`
-  that `swapPartialFill` emits against the same accounts and clock. The
-  inputs are not modified, so quote consecutive swaps from fresh account
-  state.
+  that `swapPartialFill` emits against the same accounts and clock; a swap
+  that takes no input emits no `EvtSwap`. The inputs are not modified, so
+  quote consecutive swaps from fresh account state.
 - `minimumOutputAmount` and `feeLimit` are not applied.
 - Throws as `client.pool.quotePartialFill` and `quoteExactIn` (pure).
 

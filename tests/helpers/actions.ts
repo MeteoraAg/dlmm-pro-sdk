@@ -2,7 +2,6 @@ import { BN } from "@coral-xyz/anchor";
 import { AccountLayout } from "@solana/spl-token";
 import { Keypair, PublicKey, Transaction } from "@solana/web3.js";
 import type { TransactionMetadata } from "litesvm";
-import type { LiteSVM } from "./litesvm";
 import {
   derivePosition,
   deriveTickArrayBitmapExtension,
@@ -16,6 +15,7 @@ import {
   type TickRange,
 } from "../../src";
 import { DEFAULT_TICK_RANGES, SQRT_PRICE_ONE } from "./constants";
+import type { LiteSVM } from "./litesvm";
 import { createStaticConfig, createWhitelistOperator } from "./operator";
 import { nextConfigIndex } from "./setup";
 import { createAndFundWallet, sendTransaction } from "./svm";

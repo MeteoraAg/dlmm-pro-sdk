@@ -61,7 +61,8 @@ pub struct QuoteExactInResult {
     pub next_liquidity: u128,
 }
 
-/// What `swap_partial_fill` does for the same inputs, matching its `EvtSwap`.
+/// What `swap_partial_fill` does for the same inputs. The amounts are those of
+/// its `EvtSwap`, which the program emits only when it takes input.
 #[derive(Debug, Default, Clone)]
 pub struct QuotePartialFillResult {
     /// Input the user pays, including `transfer_fee_in`, as `EvtSwap.amount_in`.
@@ -448,10 +449,10 @@ fn swap_with_pool(
 
     let mut traversal: Vec<Vec<Tick>> = vec![];
     let mut last_loaded_tick_array_index = None;
-    if let Some(mut current_tick_array_index) = first_tick_array_index {
+    if let Some(mut current_tick_index) = first_tick_array_index {
         let mut tick_arrays_iter = tick_arrays.iter().peekable();
         while let Some(tick_array) = tick_arrays_iter.next() {
-            if tick_array.fixed.tick_index != current_tick_array_index {
+            if tick_array.fixed.tick_index != current_tick_index {
                 continue;
             }
             require!(
@@ -459,7 +460,7 @@ fn swap_with_pool(
                 PoolError::InvalidTickArray
             );
             traversal.push(tick_array.ticks.base_ticks());
-            last_loaded_tick_array_index = Some(current_tick_array_index);
+            last_loaded_tick_array_index = Some(current_tick_index);
 
             // No next index is needed after the last supplied TickArray.
             if tick_arrays_iter.peek().is_none() {
@@ -467,15 +468,15 @@ fn swap_with_pool(
             }
 
             let next_from = if swap_for_y {
-                current_tick_array_index.safe_sub(1)?
+                current_tick_index.safe_sub(1)?
             } else {
-                current_tick_array_index.safe_add(1)?
+                current_tick_index.safe_add(1)?
             };
 
             if let Some(idx) =
                 pool.get_non_zero_liquidity_next_index(swap_for_y, next_from, bitmap_extension)?
             {
-                current_tick_array_index = idx;
+                current_tick_index = idx;
             } else {
                 // no more liquidity
                 break;
@@ -564,8 +565,9 @@ fn swap_with_pool(
                 sqrt_price: get_sqrt_price_from_tick_id(tick_id_limit),
                 ..bytemuck::Zeroable::zeroed()
             };
-            // Moving the price without active liquidity is free: a fee on the input would
-            // otherwise round up to the whole remainder and be charged instead of refunded.
+            // Without active liquidity, or with the price already on the limit tick, this step
+            // fills nothing and is free: a fee on the input that rounds up to the whole remainder
+            // would otherwise be charged instead of refunded.
             let virtual_step_trading_fee_numerator =
                 if current_liquidity == 0 || current_sqrt_price == limit_tick.sqrt_price {
                     0
@@ -630,8 +632,9 @@ pub fn quote_exact_in(params: QuoteExactInParams<'_>) -> Result<QuoteExactInResu
 
 /// Quote a `swap_partial_fill` against parsed pool state.
 ///
-/// With a `tick_id_limit` the swap fills up to it and refunds the rest, and a
-/// price that already reached it quotes as a no-op. Without one it is an
+/// With a `tick_id_limit` the swap fills up to it and refunds the rest. It
+/// quotes as a no-op when `tick_current_id` is already below the limit for
+/// `swap_for_y`, or at or above it otherwise. Without a limit it is an
 /// exact-in swap that refunds what it cannot fill, and fails with
 /// `NothingFilled` when nothing is. `minimum_output_amount`, `fee_limit` and
 /// the circuit breaker are not checked.
@@ -651,7 +654,7 @@ pub fn quote_partial_fill(
 
     let pool = &params.pool.pool;
     if let Some(tick_id_limit) = tick_id_limit {
-        // The price already reached tick_id_limit: the program leaves the pool as is.
+        // tick_id_limit is already crossed in this direction: the program leaves the pool as is.
         if !is_next_tick_id(params.swap_for_y, tick_id_limit, pool.tick_current_id) {
             return Ok(QuotePartialFillResult {
                 amount_left: input_amount,
