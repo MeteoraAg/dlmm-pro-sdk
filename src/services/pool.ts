@@ -216,7 +216,10 @@ export class PoolService extends DlmmProProgram {
     params: InitializePoolWithStaticConfigParams,
   ): Promise<InitializePoolResult> {
     this.assertDistinctMints(params.tokenXMint, params.tokenYMint);
-    const staticConfig = await this.state.fetchStaticConfig(params.config);
+    const [staticConfig, tokenPrograms] = await Promise.all([
+      this.state.fetchStaticConfig(params.config),
+      this.tokenPrograms(params),
+    ]);
     validatePoolInitializationWithCollectFeeMode(
       staticConfig.collectFeeMode,
       params.tokenYMint,
@@ -229,9 +232,10 @@ export class PoolService extends DlmmProProgram {
       params.tokenYMint,
       this.programId,
     );
-    const accounts = await this.initializePoolAccounts(
+    const accounts = this.initializePoolAccounts(
       pool,
       params,
+      tokenPrograms,
       params.initialSqrtPrice,
       staticConfig.tickSpacing,
     );
@@ -267,11 +271,14 @@ export class PoolService extends DlmmProProgram {
     params: InitializePoolWithDynamicConfigParams,
   ): Promise<InitializePoolResult> {
     this.assertDistinctMints(params.tokenXMint, params.tokenYMint);
-    await validateInitializePoolWithDynamicParameters(
-      this.connection,
-      params.parameters,
-      this.commitment,
-    );
+    const [tokenPrograms] = await Promise.all([
+      this.tokenPrograms(params),
+      validateInitializePoolWithDynamicParameters(
+        this.connection,
+        params.parameters,
+        this.commitment,
+      ),
+    ]);
     validatePoolInitializationWithCollectFeeMode(
       params.parameters.collectFeeMode,
       params.tokenYMint,
@@ -284,9 +291,10 @@ export class PoolService extends DlmmProProgram {
       params.tokenYMint,
       this.programId,
     );
-    const accounts = await this.initializePoolAccounts(
+    const accounts = this.initializePoolAccounts(
       pool,
       params,
+      tokenPrograms,
       params.parameters.initialSqrtPrice,
       params.parameters.tickSpacing,
     );
@@ -312,11 +320,14 @@ export class PoolService extends DlmmProProgram {
     params: InitializeLaunchPoolParams,
   ): Promise<InitializePoolResult> {
     this.assertDistinctMints(params.tokenXMint, params.tokenYMint);
-    await validateInitializePoolWithDynamicParameters(
-      this.connection,
-      params.parameters,
-      this.commitment,
-    );
+    const [tokenPrograms] = await Promise.all([
+      this.tokenPrograms(params),
+      validateInitializePoolWithDynamicParameters(
+        this.connection,
+        params.parameters,
+        this.commitment,
+      ),
+    ]);
     validatePoolInitializationWithCollectFeeMode(
       params.parameters.collectFeeMode,
       params.tokenYMint,
@@ -328,9 +339,10 @@ export class PoolService extends DlmmProProgram {
       params.tokenYMint,
       this.programId,
     );
-    const accounts = await this.initializePoolAccounts(
+    const accounts = this.initializePoolAccounts(
       pool,
       params,
+      tokenPrograms,
       params.parameters.initialSqrtPrice,
       params.parameters.tickSpacing,
     );
@@ -721,14 +733,13 @@ export class PoolService extends DlmmProProgram {
     }
   }
 
-  private async initializePoolAccounts(
+  private initializePoolAccounts(
     pool: PublicKey,
     params: InitializePoolAccountParams,
+    [tokenXProgram, tokenYProgram]: [PublicKey, PublicKey],
     initialSqrtPrice: BN,
     tickSpacing: number,
-  ): Promise<InitializePoolAccounts> {
-    const [tokenXProgram, tokenYProgram] = await this.tokenPrograms(params);
-
+  ): InitializePoolAccounts {
     // Required when the initial tick sits outside the pool's inline bitmap.
     const initialTickIndex = tickIndexFromId(
       tickIdFromSqrtPrice(initialSqrtPrice),

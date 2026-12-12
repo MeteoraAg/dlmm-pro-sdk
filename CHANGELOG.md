@@ -61,6 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `compoundFees` now reads each mint account once per call.
 - `quoteExactIn` now reads the pool and its tick array bitmap extension in one RPC request, one round trip fewer than before on a pool that has the extension.
 - `cancelLimitOrder` without `tickIds` now reads the order in the same RPC round trip as the pool, one round trip fewer than before.
+- Pool creation now reads the token programs of the two mints in the same RPC round trip as the static config, or as the clock for a pool with the ActivationAccess extension, one round trip fewer than before.
 - Rebuilt the LiteSVM test fixture `tests/fixtures/dlmm_pro.so` from dlmm-pro 0.2.0. The tests now run on litesvm 1.6.1, which loads its SBPF v3 binary.
 
 ## @meteora-ag/dlmm-pro-sdk [0.1.4] - [PR #29](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/29)
