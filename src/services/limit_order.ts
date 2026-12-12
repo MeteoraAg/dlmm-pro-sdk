@@ -23,7 +23,6 @@ import {
 import {
   assertFeeLimit,
   assertI32,
-  assertTickIdLimit,
   assertU64,
   isIntegerIn,
 } from "../helpers/validation";
@@ -213,10 +212,11 @@ export class LimitOrderService extends DlmmProProgram {
    * A limit order that crosses the price, in one transaction: a
    * `swapPartialFill` up to `tickId`, then an order on `tickId` for the rest
    * of `amount`. The order is sized from a quote, so the swap is offered one
-   * unit more than the quote fills and no more. When more liquidity sits
-   * before the tick at execution, the price stops short of it, the program
-   * rejects the order and the transaction reverts. The `nftMint` keypair must
-   * co-sign when `limitOrder` is returned.
+   * unit more than the quote fills, plus the input mint's transfer fee on
+   * that unit, and no more. When more liquidity sits before the tick at
+   * execution, the price stops short of it, the program rejects the order and
+   * the transaction reverts. The `nftMint` keypair must co-sign when
+   * `limitOrder` is returned.
    */
   async openCrossedLimitOrder(params: {
     pool: PublicKey;
@@ -236,7 +236,7 @@ export class LimitOrderService extends DlmmProProgram {
     maxTickArrays?: number;
   }): Promise<{
     tx: Transaction;
-    /** `null` when the swap fills the whole amount. */
+    /** `null` when nothing is left for the order. */
     limitOrder: PublicKey | null;
     nftAccount: PublicKey | null;
     quote: QuotePartialFillResult;
@@ -252,7 +252,11 @@ export class LimitOrderService extends DlmmProProgram {
     if (amount.isZero()) {
       throw PoolError.amountIsZero();
     }
-    assertTickIdLimit(tickId);
+    if (!isIntegerIn(tickId, MIN_TICK_ID, MAX_TICK_ID)) {
+      throw PoolError.invalidParameters(
+        "tickId must be an integer in MIN_TICK_ID..=MAX_TICK_ID",
+      );
+    }
     assertU64(minimumOutputAmount, "minimumOutputAmount");
     assertFeeLimit(feeLimit);
     const poolAccounts = await this.state.fetchPoolAndTickArrayBitmapExtension(
@@ -291,6 +295,7 @@ export class LimitOrderService extends DlmmProProgram {
           tokenXMint: pool.tokenXMint,
           tokenYMint: pool.tokenYMint,
           user: params.owner,
+          userTokenIn: userToken,
           payer: params.payer,
           swapForY: isAskSide,
           wrapAmount: amount,
