@@ -175,31 +175,27 @@ export class LimitOrderService extends DlmmProProgram {
     const tokenProgram =
       params.tokenProgram ??
       getTokenProgram(isAskSide ? pool.tokenXFlag : pool.tokenYFlag);
-    const {
-      accounts: [userToken],
-      preInstructions,
-      postInstructions,
-    } = await this.prepareTokenAccounts({
-      payer: params.payer,
-      owner: params.owner,
-      tokens: [
-        {
-          mint: params.tokenMint,
-          tokenProgram,
-          account: params.userToken,
-          wrapAmount: maxAmount,
-        },
-      ],
-    });
+    const tokens = [
+      {
+        mint: params.tokenMint,
+        tokenProgram,
+        account: params.userToken,
+        wrapAmount: maxAmount,
+      },
+    ];
+    const [userToken] = this.resolveTokenAccounts(params.owner, tokens);
     const reserve = deriveReserve(
       params.tokenMint,
       params.pool,
       this.programId,
     );
-    const hooks = await resolveInstructionHooks(
-      this.connection,
-      this.commitment,
-      {
+    const [{ preInstructions, postInstructions }, hooks] = await Promise.all([
+      this.prepareTokenAccounts({
+        payer: params.payer,
+        owner: params.owner,
+        tokens,
+      }),
+      resolveInstructionHooks(this.connection, this.commitment, {
         [isAskSide ? "transferHookX" : "transferHookY"]: {
           metas: params.transferHook,
           leg: {
@@ -209,8 +205,8 @@ export class LimitOrderService extends DlmmProProgram {
             authority: params.owner,
           },
         },
-      },
-    );
+      }),
+    ]);
     const tickArrayIndexes = orderTickArrayIndexes(
       params.parameters,
       tickSpacing,
@@ -487,27 +483,22 @@ export class LimitOrderService extends DlmmProProgram {
       params.tokenXProgram ?? getTokenProgram(pool.tokenXFlag);
     const tokenYProgram =
       params.tokenYProgram ?? getTokenProgram(pool.tokenYFlag);
-    const {
-      accounts: [userTokenX, userTokenY],
-      preInstructions,
-      postInstructions,
-    } = await this.prepareTokenAccounts({
-      payer: params.signer,
-      owner: params.owner,
-      ownerSigns: params.signer.equals(params.owner),
-      tokens: [
-        {
-          mint: params.tokenXMint,
-          tokenProgram: tokenXProgram,
-          account: params.userTokenX,
-        },
-        {
-          mint: params.tokenYMint,
-          tokenProgram: tokenYProgram,
-          account: params.userTokenY,
-        },
-      ],
-    });
+    const tokens = [
+      {
+        mint: params.tokenXMint,
+        tokenProgram: tokenXProgram,
+        account: params.userTokenX,
+      },
+      {
+        mint: params.tokenYMint,
+        tokenProgram: tokenYProgram,
+        account: params.userTokenY,
+      },
+    ];
+    const [userTokenX, userTokenY] = this.resolveTokenAccounts(
+      params.owner,
+      tokens,
+    );
     const { reserveX, reserveY, transferHookX, transferHookY } =
       reserveTransferLegs({
         pool: params.pool,
@@ -519,15 +510,19 @@ export class LimitOrderService extends DlmmProProgram {
         deposit: false,
         programId: this.programId,
       });
-    const hooks = await resolveInstructionHooks(
-      this.connection,
-      this.commitment,
-      {
+    const [{ preInstructions, postInstructions }, hooks] = await Promise.all([
+      this.prepareTokenAccounts({
+        payer: params.signer,
+        owner: params.owner,
+        ownerSigns: params.signer.equals(params.owner),
+        tokens,
+      }),
+      resolveInstructionHooks(this.connection, this.commitment, {
         transferHookX: { metas: params.transferHookX, leg: transferHookX },
         transferHookY: { metas: params.transferHookY, leg: transferHookY },
         transferHookReferral,
-      },
-    );
+      }),
+    ]);
 
     const tx = await this.program.methods
       .cancelLimitOrder(

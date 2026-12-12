@@ -648,31 +648,30 @@ export class PoolService extends DlmmProProgram {
       params.tokenXProgram ?? getTokenProgram(pool.tokenXFlag);
     const tokenYProgram =
       params.tokenYProgram ?? getTokenProgram(pool.tokenYFlag);
-    const {
-      accounts: [userTokenIn, userTokenOut],
-      preInstructions,
-      postInstructions,
-    } = await this.prepareTokenAccounts({
-      payer: params.user,
-      owner: params.user,
-      tokens: [
-        {
-          mint: xIsInput ? params.tokenXMint : params.tokenYMint,
-          tokenProgram: xIsInput ? tokenXProgram : tokenYProgram,
-          account: params.userTokenIn,
-          wrapAmount: params.parameters.inputAmount,
-        },
-        {
-          mint: xIsInput ? params.tokenYMint : params.tokenXMint,
-          tokenProgram: xIsInput ? tokenYProgram : tokenXProgram,
-          account: params.userTokenOut,
-        },
-      ],
-    });
-    const hooks = await resolveInstructionHooks(
-      this.connection,
-      this.commitment,
+    const tokens = [
       {
+        mint: xIsInput ? params.tokenXMint : params.tokenYMint,
+        tokenProgram: xIsInput ? tokenXProgram : tokenYProgram,
+        account: params.userTokenIn,
+        wrapAmount: params.parameters.inputAmount,
+      },
+      {
+        mint: xIsInput ? params.tokenYMint : params.tokenXMint,
+        tokenProgram: xIsInput ? tokenYProgram : tokenXProgram,
+        account: params.userTokenOut,
+      },
+    ];
+    const [userTokenIn, userTokenOut] = this.resolveTokenAccounts(
+      params.user,
+      tokens,
+    );
+    const [{ preInstructions, postInstructions }, hooks] = await Promise.all([
+      this.prepareTokenAccounts({
+        payer: params.user,
+        owner: params.user,
+        tokens,
+      }),
+      resolveInstructionHooks(this.connection, this.commitment, {
         transferHookX: {
           metas: params.transferHookX,
           leg: {
@@ -692,8 +691,8 @@ export class PoolService extends DlmmProProgram {
           },
         },
         transferHookReferral,
-      },
-    );
+      }),
+    ]);
     const tickArrayBitmapExtension =
       params.tickArrayBitmapExtension !== undefined
         ? params.tickArrayBitmapExtension
@@ -774,26 +773,22 @@ export class PoolService extends DlmmProProgram {
     assertU64(minAmountX, "minAmountX");
     assertU64(minAmountY, "minAmountY");
     const [tokenXProgram, tokenYProgram] = await this.tokenPrograms(params);
-    const {
-      accounts: [receiverTokenX, receiverTokenY],
-      preInstructions,
-      postInstructions,
-    } = await this.prepareTokenAccounts({
-      payer: params.signer,
-      owner: params.signer,
-      tokens: [
-        {
-          mint: params.tokenXMint,
-          tokenProgram: tokenXProgram,
-          account: params.receiverTokenX,
-        },
-        {
-          mint: params.tokenYMint,
-          tokenProgram: tokenYProgram,
-          account: params.receiverTokenY,
-        },
-      ],
-    });
+    const tokens = [
+      {
+        mint: params.tokenXMint,
+        tokenProgram: tokenXProgram,
+        account: params.receiverTokenX,
+      },
+      {
+        mint: params.tokenYMint,
+        tokenProgram: tokenYProgram,
+        account: params.receiverTokenY,
+      },
+    ];
+    const [receiverTokenX, receiverTokenY] = this.resolveTokenAccounts(
+      params.signer,
+      tokens,
+    );
     const { reserveX, reserveY, transferHookX, transferHookY } =
       reserveTransferLegs({
         pool: params.pool,
@@ -805,14 +800,17 @@ export class PoolService extends DlmmProProgram {
         deposit: false,
         programId: this.programId,
       });
-    const hooks = await resolveInstructionHooks(
-      this.connection,
-      this.commitment,
-      {
+    const [{ preInstructions, postInstructions }, hooks] = await Promise.all([
+      this.prepareTokenAccounts({
+        payer: params.signer,
+        owner: params.signer,
+        tokens,
+      }),
+      resolveInstructionHooks(this.connection, this.commitment, {
         transferHookX: { metas: params.transferHookX, leg: transferHookX },
         transferHookY: { metas: params.transferHookY, leg: transferHookY },
-      },
-    );
+      }),
+    ]);
 
     const tx = await this.program.methods
       .claimPartnerFee(

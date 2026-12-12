@@ -47,6 +47,30 @@ export class DlmmProProgram {
   }
 
   /**
+   * Each token's `account`, or the owner's associated token account: the
+   * addresses `prepareTokenAccounts` returns, without its read.
+   */
+  protected resolveTokenAccounts(
+    owner: PublicKey,
+    tokens: readonly {
+      mint: PublicKey;
+      tokenProgram: PublicKey;
+      account?: PublicKey;
+    }[],
+  ): PublicKey[] {
+    return tokens.map(
+      (token) =>
+        token.account ??
+        getAssociatedTokenAddressSync(
+          token.mint,
+          owner,
+          true,
+          token.tokenProgram,
+        ),
+    );
+  }
+
+  /**
    * Resolves each token to `account`, or to the owner's associated token
    * account. Associated token accounts are created when missing. Native SOL in
    * the owner's wrapped SOL account is topped up to `wrapAmount` before and

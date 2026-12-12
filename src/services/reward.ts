@@ -99,26 +99,25 @@ export class RewardService extends DlmmProProgram {
       params.rewardMint,
       params.tokenProgram,
     );
-    const {
-      accounts: [funderTokenAccount],
-      preInstructions,
-      postInstructions,
-    } = await this.prepareTokenAccounts({
-      payer: params.funder,
-      owner: params.funder,
-      tokens: [
-        {
-          mint: params.rewardMint,
-          tokenProgram,
-          account: params.funderTokenAccount,
-          wrapAmount: params.parameters.maxAmount,
-        },
-      ],
-    });
-    const hooks = await resolveInstructionHooks(
-      this.connection,
-      this.commitment,
+    const tokens = [
       {
+        mint: params.rewardMint,
+        tokenProgram,
+        account: params.funderTokenAccount,
+        wrapAmount: params.parameters.maxAmount,
+      },
+    ];
+    const [funderTokenAccount] = this.resolveTokenAccounts(
+      params.funder,
+      tokens,
+    );
+    const [{ preInstructions, postInstructions }, hooks] = await Promise.all([
+      this.prepareTokenAccounts({
+        payer: params.funder,
+        owner: params.funder,
+        tokens,
+      }),
+      resolveInstructionHooks(this.connection, this.commitment, {
         transferHookReward: {
           metas: params.transferHookReward,
           leg: {
@@ -128,8 +127,8 @@ export class RewardService extends DlmmProProgram {
             authority: params.funder,
           },
         },
-      },
-    );
+      }),
+    ]);
 
     const tx = await this.program.methods
       .setRewardEmission(params.parameters, hooks.remainingAccountsInfo)
@@ -188,26 +187,22 @@ export class RewardService extends DlmmProProgram {
       this.state.fetchPool(params.pool),
       this.tokenProgramFor(params.rewardMint, params.tokenProgram),
     ]);
-    const {
-      accounts: [userTokenAccount],
-      preInstructions,
-      postInstructions,
-    } = await this.prepareTokenAccounts({
-      payer: params.signer,
-      owner: params.owner,
-      ownerSigns: params.signer.equals(params.owner),
-      tokens: [
-        {
-          mint: params.rewardMint,
-          tokenProgram,
-          account: params.userTokenAccount,
-        },
-      ],
-    });
-    const hooks = await resolveInstructionHooks(
-      this.connection,
-      this.commitment,
+    const tokens = [
       {
+        mint: params.rewardMint,
+        tokenProgram,
+        account: params.userTokenAccount,
+      },
+    ];
+    const [userTokenAccount] = this.resolveTokenAccounts(params.owner, tokens);
+    const [{ preInstructions, postInstructions }, hooks] = await Promise.all([
+      this.prepareTokenAccounts({
+        payer: params.signer,
+        owner: params.owner,
+        ownerSigns: params.signer.equals(params.owner),
+        tokens,
+      }),
+      resolveInstructionHooks(this.connection, this.commitment, {
         transferHookReward: {
           metas: params.transferHookReward,
           leg: {
@@ -217,8 +212,8 @@ export class RewardService extends DlmmProProgram {
             authority: derivePoolAuthority(this.programId),
           },
         },
-      },
-    );
+      }),
+    ]);
     const nftAccount =
       params.nftAccount ?? findNftAccount(params.nftMint, params.owner);
 
@@ -282,25 +277,24 @@ export class RewardService extends DlmmProProgram {
       params.rewardMint,
       params.tokenProgram,
     );
-    const {
-      accounts: [receiverTokenAccount],
-      preInstructions,
-      postInstructions,
-    } = await this.prepareTokenAccounts({
-      payer: params.authority,
-      owner: params.authority,
-      tokens: [
-        {
-          mint: params.rewardMint,
-          tokenProgram,
-          account: params.receiverTokenAccount,
-        },
-      ],
-    });
-    const hooks = await resolveInstructionHooks(
-      this.connection,
-      this.commitment,
+    const tokens = [
       {
+        mint: params.rewardMint,
+        tokenProgram,
+        account: params.receiverTokenAccount,
+      },
+    ];
+    const [receiverTokenAccount] = this.resolveTokenAccounts(
+      params.authority,
+      tokens,
+    );
+    const [{ preInstructions, postInstructions }, hooks] = await Promise.all([
+      this.prepareTokenAccounts({
+        payer: params.authority,
+        owner: params.authority,
+        tokens,
+      }),
+      resolveInstructionHooks(this.connection, this.commitment, {
         transferHookReward: {
           metas: params.transferHookReward,
           leg: {
@@ -310,8 +304,8 @@ export class RewardService extends DlmmProProgram {
             authority: derivePoolAuthority(this.programId),
           },
         },
-      },
-    );
+      }),
+    ]);
 
     const tx = await this.program.methods
       .withdrawIneligibleRewards(
