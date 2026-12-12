@@ -1,7 +1,6 @@
 import { Transaction, type AccountMeta, type PublicKey } from "@solana/web3.js";
 import BN from "bn.js";
 import { LIMIT_ORDER_MAX_TICK, MAX_TICK_ID, MIN_TICK_ID } from "../constants";
-import type { DlmmProClientContext } from "../dlmm_pro";
 import { PoolError } from "../errors";
 import {
   bitmapExtensionForTickArrays,
@@ -13,7 +12,6 @@ import {
   getTokenProgram,
   isUsableTickId,
   MAX_LIMIT_ORDER_DELEGATE_PERMISSION,
-  readClock,
   reserveTransferLegs,
   resolveInstructionHooks,
   tickArrayMetas,
@@ -32,10 +30,10 @@ import {
 import {
   calculateTransferFeeExcludedAmount,
   calculateTransferFeeIncludedAmount,
+  quotePartialFill,
   type QuotePartialFillResult,
 } from "../quote";
 import type { FeeLimit, OpenLimitOrderParameters, Pool } from "../types";
-import { PoolService } from "./pool";
 import { DlmmProProgram } from "./program";
 
 /** Tick array indexes the order's ticks land in; for a relative order, every one its band can resolve them to. */
@@ -87,13 +85,6 @@ function assertCancelTickIds(tickIds: number[]): void {
 }
 
 export class LimitOrderService extends DlmmProProgram {
-  private readonly pool: PoolService;
-
-  constructor(client: DlmmProClientContext) {
-    super(client);
-    this.pool = new PoolService(client);
-  }
-
   /** The `nftMint` keypair must co-sign the transaction. */
   async openLimitOrder(params: {
     pool: PublicKey;
@@ -264,20 +255,70 @@ export class LimitOrderService extends DlmmProProgram {
     assertTickIdLimit(tickId);
     assertU64(minimumOutputAmount, "minimumOutputAmount");
     assertFeeLimit(feeLimit);
-    const [quoted, { transferFeeMint, epoch, swap, order }] = await Promise.all(
-      [
-        this.pool.quotePartialFill({
+    const poolAccounts = await this.state.fetchPoolAndTickArrayBitmapExtension(
+      params.pool,
+    );
+    const { pool } = poolAccounts;
+    if (!isUsableTickId(tickId, pool.tickSpacing)) {
+      throw PoolError.invalidParameters("tickId must be a usable tick id");
+    }
+    const tokenMint = isAskSide ? pool.tokenXMint : pool.tokenYMint;
+    const tokenProgram = getTokenProgram(
+      isAskSide ? pool.tokenXFlag : pool.tokenYFlag,
+    );
+    const [userToken] = this.resolveTokenAccounts(params.owner, [
+      { mint: tokenMint, tokenProgram },
+    ]);
+    const readMint = transferFeeMintReader(this.connection, this.commitment);
+    const [quoted, swap, order] = await Promise.all([
+      this.fetchQuoteParams(
+        {
           pool: params.pool,
           inputAmount: amount,
           swapForY: isAskSide,
           tickIdLimit: tickId,
           swapper: params.owner,
           maxTickArrays: params.maxTickArrays,
-        }),
-        this.crossedOrderAccounts(params),
-      ],
-    );
-    const { quote } = quoted;
+          readMint,
+        },
+        poolAccounts,
+      ),
+      // The swap's token accounts serve the order too, so the SOL it wraps
+      // covers the whole amount.
+      this.swapAccounts(
+        {
+          pool: params.pool,
+          tokenXMint: pool.tokenXMint,
+          tokenYMint: pool.tokenYMint,
+          user: params.owner,
+          payer: params.payer,
+          swapForY: isAskSide,
+          wrapAmount: amount,
+          readMint,
+        },
+        pool,
+      ),
+      this.limitOrderAccounts(
+        {
+          pool: params.pool,
+          nftMint: params.nftMint,
+          owner: params.owner,
+          payer: params.payer,
+          tokenMint,
+          userToken,
+          tokenProgram,
+          isAskSide,
+          tickArrayIndexes: [tickIndexFromId(tickId, pool.tickSpacing)],
+          readMint,
+        },
+        pool,
+      ),
+    ]);
+    const { inputMint, epoch } = quoted.quoteParams;
+    const quote = quotePartialFill({
+      ...quoted.quoteParams,
+      tickIdLimit: tickId,
+    });
 
     // The unit past the quoted fill is what moves the price over a last
     // stretch without liquidity. The order takes the rest of `amount`.
@@ -285,14 +326,14 @@ export class LimitOrderService extends DlmmProProgram {
     let orderAmount = new BN(0);
     if (!quote.amountLeft.isZero()) {
       const offered = calculateTransferFeeIncludedAmount(
-        transferFeeMint,
+        inputMint,
         epoch,
         quote.amountIn.sub(quote.transferFeeIn).addn(1),
       ).amount;
       if (offered.lt(amount)) {
         swapAmount = offered;
         orderAmount = calculateTransferFeeExcludedAmount(
-          transferFeeMint,
+          inputMint,
           epoch,
           amount.sub(offered),
         ).amount;
@@ -347,65 +388,6 @@ export class LimitOrderService extends DlmmProProgram {
       nftAccount: orderIx ? order.nftAccount : null,
       quote,
     };
-  }
-
-  private async crossedOrderAccounts(params: {
-    pool: PublicKey;
-    nftMint: PublicKey;
-    owner: PublicKey;
-    payer: PublicKey;
-    isAskSide: boolean;
-    amount: BN;
-    tickId: number;
-  }) {
-    const { isAskSide } = params;
-    const pool = await this.state.fetchPool(params.pool);
-    if (!isUsableTickId(params.tickId, pool.tickSpacing)) {
-      throw PoolError.invalidParameters("tickId must be a usable tick id");
-    }
-    const tokenMint = isAskSide ? pool.tokenXMint : pool.tokenYMint;
-    const tokenProgram = getTokenProgram(
-      isAskSide ? pool.tokenXFlag : pool.tokenYFlag,
-    );
-    const [userToken] = this.resolveTokenAccounts(params.owner, [
-      { mint: tokenMint, tokenProgram },
-    ]);
-    const readMint = transferFeeMintReader(this.connection, this.commitment);
-    const [transferFeeMint, { epoch }, swap, order] = await Promise.all([
-      readMint(tokenMint),
-      readClock(this.connection, this.commitment),
-      // The swap's token accounts serve the order too, so the SOL it wraps
-      // covers the whole amount.
-      this.swapAccounts(
-        {
-          pool: params.pool,
-          tokenXMint: pool.tokenXMint,
-          tokenYMint: pool.tokenYMint,
-          user: params.owner,
-          payer: params.payer,
-          swapForY: isAskSide,
-          wrapAmount: params.amount,
-          readMint,
-        },
-        pool,
-      ),
-      this.limitOrderAccounts(
-        {
-          pool: params.pool,
-          nftMint: params.nftMint,
-          owner: params.owner,
-          payer: params.payer,
-          tokenMint,
-          userToken,
-          tokenProgram,
-          isAskSide,
-          tickArrayIndexes: [tickIndexFromId(params.tickId, pool.tickSpacing)],
-          readMint,
-        },
-        pool,
-      ),
-    ]);
-    return { transferFeeMint, epoch, swap, order };
   }
 
   /** Transfer hook and accounts of an `openLimitOrder` instruction on a pool already read. */

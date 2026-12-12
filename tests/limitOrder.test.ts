@@ -7,8 +7,13 @@ import {
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
 } from "@solana/spl-token";
-import { Keypair, PublicKey, Transaction } from "@solana/web3.js";
-import { beforeAll, describe, expect, it } from "vitest";
+import {
+  Keypair,
+  PublicKey,
+  SYSVAR_CLOCK_PUBKEY,
+  Transaction,
+} from "@solana/web3.js";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import {
   buildLiquidityShape,
   deriveLimitOrder,
@@ -56,7 +61,8 @@ type CancelEvent = IdlEvents<DlmmProTypes>["evtCancelLimitOrder"];
 
 describe("limit orders", () => {
   const svm = initializeSVM();
-  const client = new DlmmProClient(createSvmConnection(svm));
+  const connection = createSvmConnection(svm);
+  const client = new DlmmProClient(connection);
   const tickSpacing = 1;
   const askTickId = 2;
   const bidTickId = -2;
@@ -1116,6 +1122,28 @@ describe("limit orders", () => {
           ),
         ).toBe(false);
       }
+    });
+
+    it("reads the pool, each mint and the clock once", async () => {
+      const pool = await seededPool();
+      const single = vi.spyOn(connection, "getAccountInfo");
+      const multiple = vi.spyOn(connection, "getMultipleAccountsInfo");
+      await buildCrossed({ pool, isAskSide: false, tickId: 10 });
+      const singles = single.mock.calls.map(([address]) => address.toString());
+      const batches = multiple.mock.calls.map(([addresses]) =>
+        addresses.map((address) => address.toString()),
+      );
+      single.mockRestore();
+      multiple.mockRestore();
+
+      expect(singles.sort()).toEqual(
+        [market.tokenXMint, market.tokenYMint, SYSVAR_CLOCK_PUBKEY]
+          .map((address) => address.toBase58())
+          .sort(),
+      );
+      expect(
+        batches.filter((batch) => batch.includes(pool.toBase58())),
+      ).toHaveLength(1);
     });
 
     it("rejects a zero amount and a tick an order cannot rest on", async () => {

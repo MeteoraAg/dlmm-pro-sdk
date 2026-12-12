@@ -13,7 +13,6 @@ import {
   resolveInstructionHooks,
   tickIndexFromId,
   readClock,
-  readTransferFeeMint,
   transferFeeMintReader,
   reserveTransferLegs,
   tickArrayMetas,
@@ -32,7 +31,6 @@ import {
   quoteExactIn,
   quotePartialFill,
   tickArraysForSwap,
-  type QuoteExactInParams,
   type QuoteExactInResult,
   type QuotePartialFillResult,
 } from "../quote";
@@ -185,7 +183,13 @@ export class PoolService extends DlmmProProgram {
   async quoteExactIn(
     params: QuoteExactInRequest,
   ): Promise<QuoteExactInResponse> {
-    const { quoteParams, ...accounts } = await this.fetchQuoteParams(params);
+    const poolAccounts = await this.state.fetchPoolAndTickArrayBitmapExtension(
+      params.pool,
+    );
+    const { quoteParams, ...accounts } = await this.fetchQuoteParams(
+      params,
+      poolAccounts,
+    );
     return { quote: quoteExactIn(quoteParams), ...accounts };
   }
 
@@ -194,77 +198,16 @@ export class PoolService extends DlmmProProgram {
     params: QuotePartialFillRequest,
   ): Promise<QuotePartialFillResponse> {
     const { tickIdLimit } = params;
+    const poolAccounts = await this.state.fetchPoolAndTickArrayBitmapExtension(
+      params.pool,
+    );
     const { quoteParams, ...accounts } = await this.fetchQuoteParams(
       params,
-      tickIdLimit,
+      poolAccounts,
     );
     return {
       quote: quotePartialFill({ ...quoteParams, tickIdLimit }),
       ...accounts,
-    };
-  }
-
-  private async fetchQuoteParams(
-    params: QuoteExactInRequest,
-    tickIdLimit?: number | null,
-  ): Promise<QuotedSwapAccounts & { quoteParams: QuoteExactInParams }> {
-    const { swapForY } = params;
-    const {
-      pool,
-      extensions,
-      tickArrayBitmapExtension: extensionState,
-    } = await this.state.fetchPoolAndTickArrayBitmapExtension(params.pool);
-    const selection = tickArraysForSwap({
-      pool: params.pool,
-      poolState: pool,
-      extensionState,
-      swapForY,
-      tickIdLimit,
-      maxTickArrays: params.maxTickArrays,
-      programId: this.programId,
-    });
-    const [tickArrays, inputMint, outputMint, clock] = await Promise.all([
-      this.state.fetchTickArraysWithTicks(selection.tickArrays, {
-        withReward: extensions.rewards !== undefined,
-      }),
-      readTransferFeeMint(
-        this.connection,
-        swapForY ? pool.tokenXMint : pool.tokenYMint,
-        this.commitment,
-      ),
-      readTransferFeeMint(
-        this.connection,
-        swapForY ? pool.tokenYMint : pool.tokenXMint,
-        this.commitment,
-      ),
-      readClock(this.connection, this.commitment),
-    ]);
-
-    return {
-      quoteParams: {
-        poolAddress: params.pool,
-        pool,
-        poolActivation: extensions.activation ?? null,
-        tickArrays: tickArrays.map(({ tickArray, ticks }) => ({
-          pool: tickArray.pool,
-          tickIndex: tickArray.tickIndex,
-          ticks,
-        })),
-        bitmapExtension: extensionState,
-        inputAmount: params.inputAmount,
-        swapForY,
-        hasReferral: params.hasReferral ?? false,
-        swapper: params.swapper ?? null,
-        currentSlot: clock.slot,
-        currentTimestamp: clock.timestamp,
-        epoch: clock.epoch,
-        inputMint,
-        outputMint,
-      },
-      tickArrays: selection.tickArrays,
-      tickArrayBitmapExtension: selection.requiresBitmapExtension
-        ? deriveTickArrayBitmapExtension(params.pool, this.programId)
-        : null,
     };
   }
 
