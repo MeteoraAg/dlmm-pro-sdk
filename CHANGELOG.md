@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `MS_PER_SLOT` is now 200, which makes `MAX_SLOT_BUFFER` 12,960,000 and `MAX_VESTING_DURATION_SLOT` 1,576,800,000.
 - Pool creation now throws `InvalidParameters` for a dynamic fee `reductionFactor` of `MAX_BASIS_POINT`, which dlmm-pro 0.2.0 rejects.
 - `quoteExactIn` now throws `AmountIsZero` when the input mint's transfer fee takes the whole input, as dlmm-pro 0.2.0 does.
+- The builders that move tokens now read the user's token accounts and the transfer hooks in the same RPC round trip, one round trip fewer than before.
 - Rebuilt the LiteSVM test fixture `tests/fixtures/dlmm_pro.so` from dlmm-pro 0.2.0. The tests now run on litesvm 1.6.1, which loads its SBPF v3 binary.
 
 ## @meteora-ag/dlmm-pro-sdk [0.1.4] - [PR #29](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/29)
