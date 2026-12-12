@@ -59,10 +59,7 @@ export class DlmmProProgram {
     this.state = client.state;
   }
 
-  /**
-   * Each token's `account`, or the owner's associated token account: the
-   * addresses `prepareTokenAccounts` returns, without its read.
-   */
+  /** Each token's `account`, or the owner's associated token account. */
   protected resolveTokenAccounts(
     owner: PublicKey,
     tokens: readonly {
@@ -84,10 +81,10 @@ export class DlmmProProgram {
   }
 
   /**
-   * Resolves each token to `account`, or to the owner's associated token
-   * account. Associated token accounts are created when missing. Native SOL in
-   * the owner's wrapped SOL account is topped up to `wrapAmount` before and
-   * closed after, both of which need the owner to sign.
+   * The instructions that prepare the accounts `resolveTokenAccounts` returns.
+   * Associated token accounts are created when missing. Native SOL in the
+   * owner's wrapped SOL account is topped up to `wrapAmount` before and closed
+   * after, both of which need the owner to sign.
    */
   protected async prepareTokenAccounts(params: {
     payer: PublicKey;
@@ -101,7 +98,6 @@ export class DlmmProProgram {
       wrapAmount?: BN | null;
     }[];
   }): Promise<{
-    accounts: PublicKey[];
     preInstructions: TransactionInstruction[];
     postInstructions: TransactionInstruction[];
   }> {
@@ -153,11 +149,7 @@ export class DlmmProProgram {
       }
       postInstructions.push(unwrapSOLInstruction(params.owner));
     });
-    return {
-      accounts: tokens.map((token) => token.account),
-      preInstructions,
-      postInstructions,
-    };
+    return { preInstructions, postInstructions };
   }
 
   protected async tokenProgramFor(
@@ -214,7 +206,7 @@ export class DlmmProProgram {
       referral?: PublicKey | null;
       transferHookX?: AccountMeta[];
       transferHookY?: AccountMeta[];
-      /** From `referralHook`. */
+      /** What `referralHook` resolved for the referral account. */
       referralHook?: { metas?: AccountMeta[]; leg?: TransferHookLeg };
       /** Shares the builder's mint reads with the hooks. */
       readMint?: TransferFeeMintReader;

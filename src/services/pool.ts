@@ -347,28 +347,30 @@ export class PoolService extends DlmmProProgram {
       params.parameters.tickSpacing,
     );
     // The program requires a non-zero balance in both accounts.
-    const {
-      accounts: [userTokenX, userTokenY],
-      preInstructions,
-      postInstructions,
-    } = await this.prepareTokenAccounts({
-      payer: params.payer,
-      owner: params.payer,
-      tokens: [
-        {
-          mint: params.tokenXMint,
-          tokenProgram: accounts.tokenXProgram,
-          account: params.userTokenX,
-          wrapAmount: new BN(1),
-        },
-        {
-          mint: params.tokenYMint,
-          tokenProgram: accounts.tokenYProgram,
-          account: params.userTokenY,
-          wrapAmount: new BN(1),
-        },
-      ],
-    });
+    const tokens = [
+      {
+        mint: params.tokenXMint,
+        tokenProgram: accounts.tokenXProgram,
+        account: params.userTokenX,
+        wrapAmount: new BN(1),
+      },
+      {
+        mint: params.tokenYMint,
+        tokenProgram: accounts.tokenYProgram,
+        account: params.userTokenY,
+        wrapAmount: new BN(1),
+      },
+    ];
+    const [userTokenX, userTokenY] = this.resolveTokenAccounts(
+      params.payer,
+      tokens,
+    );
+    const { preInstructions, postInstructions } =
+      await this.prepareTokenAccounts({
+        payer: params.payer,
+        owner: params.payer,
+        tokens,
+      });
 
     const tx = await this.program.methods
       .initializeLaunchPool(params.parameters)
@@ -499,8 +501,9 @@ export class PoolService extends DlmmProProgram {
     const sqrtPrice = getSqrtPriceFromTickId(params.tickId);
     const { pool, tickArrayBitmapExtension: extensionState } =
       await this.state.fetchPoolAndTickArrayBitmapExtension(params.pool);
-    // On that price already, the direction the program counts as reached
-    // leaves the pool as is.
+    // On that price already, `tickCurrentId` is `tickId - 1` after a move down
+    // and `tickId` after a move up. Swapping the same way again leaves the
+    // pool as is.
     const swapForY = pool.sqrtPrice.eq(sqrtPrice)
       ? pool.tickCurrentId < params.tickId
       : pool.sqrtPrice.gt(sqrtPrice);
