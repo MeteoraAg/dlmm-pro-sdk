@@ -337,10 +337,11 @@ export class PositionService extends DlmmProProgram {
     );
     const pool = await this.state.fetchPool(params.pool);
     const accounts = this.userTokenAccounts(params, pool, params.signer);
-    const [tokens, ctx] = await Promise.all([
+    const [tokens, tokenAccounts] = await Promise.all([
       this.userTokens(params, pool, params.signer, params.parameters),
-      this.liquidityAccounts({ ...params, ...accounts }, "deposit", pool),
+      this.tokenAccounts({ ...params, ...accounts }, "deposit", pool),
     ]);
+    const ctx = this.liquidityAccounts(params, pool, tokenAccounts);
     const tx = await this.program.methods
       .addLiquidity(params.parameters, ctx.remainingAccountsInfo)
       .accountsPartial(ctx.accounts)
@@ -356,10 +357,11 @@ export class PositionService extends DlmmProProgram {
     validateAddLiquidityByWeightParameters(params.parameters);
     const pool = await this.state.fetchPool(params.pool);
     const accounts = this.userTokenAccounts(params, pool, params.signer);
-    const [tokens, ctx] = await Promise.all([
+    const [tokens, tokenAccounts] = await Promise.all([
       this.userTokens(params, pool, params.signer, params.parameters),
-      this.liquidityAccounts({ ...params, ...accounts }, "deposit", pool),
+      this.tokenAccounts({ ...params, ...accounts }, "deposit", pool),
     ]);
+    const ctx = this.liquidityAccounts(params, pool, tokenAccounts);
     const tx = await this.program.methods
       .addLiquidityByWeight(params.parameters, ctx.remainingAccountsInfo)
       .accountsPartial(ctx.accounts)
@@ -375,10 +377,11 @@ export class PositionService extends DlmmProProgram {
     this.validateAddLiquidityImbalance(params.parameters);
     const pool = await this.state.fetchPool(params.pool);
     const accounts = this.userTokenAccounts(params, pool, params.signer);
-    const [tokens, ctx] = await Promise.all([
+    const [tokens, tokenAccounts] = await Promise.all([
       this.userTokens(params, pool, params.signer, params.parameters),
-      this.liquidityAccounts({ ...params, ...accounts }, "deposit", pool),
+      this.tokenAccounts({ ...params, ...accounts }, "deposit", pool),
     ]);
+    const ctx = this.liquidityAccounts(params, pool, tokenAccounts);
     const tx = await this.program.methods
       .addLiquidityImbalance(params.parameters, ctx.remainingAccountsInfo)
       .accountsPartial(ctx.accounts)
@@ -403,10 +406,11 @@ export class PositionService extends DlmmProProgram {
     );
     const pool = await this.state.fetchPool(params.pool);
     const accounts = this.userTokenAccounts(params, pool, params.owner);
-    const [tokens, ctx] = await Promise.all([
+    const [tokens, tokenAccounts] = await Promise.all([
       this.userTokens(params, pool, params.owner),
-      this.liquidityAccounts({ ...params, ...accounts }, "withdraw", pool),
+      this.tokenAccounts({ ...params, ...accounts }, "withdraw", pool),
     ]);
+    const ctx = this.liquidityAccounts(params, pool, tokenAccounts);
     const tx = await this.program.methods
       .removeLiquidity(params.parameters, ctx.remainingAccountsInfo)
       .accountsPartial(ctx.accounts)
@@ -431,10 +435,11 @@ export class PositionService extends DlmmProProgram {
     }
     const pool = await this.state.fetchPool(params.pool);
     const accounts = this.userTokenAccounts(params, pool, params.owner);
-    const [tokens, ctx] = await Promise.all([
+    const [tokens, tokenAccounts] = await Promise.all([
       this.userTokens(params, pool, params.owner),
-      this.liquidityAccounts({ ...params, ...accounts }, "withdraw", pool),
+      this.tokenAccounts({ ...params, ...accounts }, "withdraw", pool),
     ]);
+    const ctx = this.liquidityAccounts(params, pool, tokenAccounts);
     const tx = await this.program.methods
       .removeLiquidityByBps(params.parameters, ctx.remainingAccountsInfo)
       .accountsPartial(ctx.accounts)
@@ -449,10 +454,11 @@ export class PositionService extends DlmmProProgram {
   async claimFee(params: ClaimFeeParams): Promise<{ tx: Transaction }> {
     const pool = await this.state.fetchPool(params.pool);
     const accounts = this.userTokenAccounts(params, pool, params.owner);
-    const [tokens, claimIxs] = await Promise.all([
+    const [tokens, tokenAccounts] = await Promise.all([
       this.userTokens(params, pool, params.owner),
-      this.claimFeeIxs({ ...params, ...accounts }, pool),
+      this.tokenAccounts({ ...params, ...accounts }, "withdraw", pool),
     ]);
+    const claimIxs = await this.claimFeeIxs(params, pool, tokenAccounts);
     const tx = new Transaction().add(
       ...tokens.preInstructions,
       ...claimIxs,
@@ -583,7 +589,7 @@ export class PositionService extends DlmmProProgram {
       pool,
       claimAccounts,
     );
-    const deposit = await this.liquidityAccounts(
+    const deposit = this.liquidityAccounts(
       {
         ...accounts,
         tickRanges: [
@@ -594,7 +600,6 @@ export class PositionService extends DlmmProProgram {
         ],
         tickArrayBitmapExtension: params.tickArrayBitmapExtension,
       },
-      "deposit",
       pool,
       depositAccounts,
     );
@@ -866,17 +871,15 @@ export class PositionService extends DlmmProProgram {
   }
 
   private async claimFeeIxs(
-    params: ClaimFeeParams & UserTokenAccounts,
+    params: ClaimFeeParams,
     pool: Pool,
-    resolved?: ResolvedTokenAccounts,
+    ctx: ResolvedTokenAccounts,
   ): Promise<TransactionInstruction[]> {
     const minAmountX = params.minAmountX ?? new BN(0);
     const minAmountY = params.minAmountY ?? new BN(0);
     assertU64(minAmountX, "minAmountX");
     assertU64(minAmountY, "minAmountY");
     positionIndexesFromBitmap(params.bitmap);
-    const ctx =
-      resolved ?? (await this.tokenAccounts(params, "withdraw", pool));
     const refresh = await this.refreshFeesAndRewardsIx({
       pool: params.pool,
       nftMint: params.nftMint,
@@ -948,13 +951,14 @@ export class PositionService extends DlmmProProgram {
     };
   }
 
-  private async liquidityAccounts(
-    params: PositionTokenAccounts & UserTokenAccounts,
-    flow: "deposit" | "withdraw",
+  private liquidityAccounts(
+    params: Pick<
+      PositionTokenAccounts,
+      "pool" | "tickRanges" | "tickArrayBitmapExtension"
+    >,
     pool: Pool,
-    resolved?: ResolvedTokenAccounts,
+    ctx: ResolvedTokenAccounts,
   ) {
-    const ctx = resolved ?? (await this.tokenAccounts(params, flow, pool));
     const { tickSpacing, isBitmapExtensionInitialized } = pool;
     return {
       position: ctx.accounts.position,
