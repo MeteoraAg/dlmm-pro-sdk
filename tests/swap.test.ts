@@ -5,7 +5,7 @@ import {
   TOKEN_2022_PROGRAM_ID,
 } from "@solana/spl-token";
 import { PublicKey, Transaction } from "@solana/web3.js";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import {
   DlmmProClient,
   getSqrtPriceFromTickId,
@@ -37,7 +37,8 @@ import {
 
 describe("swap", () => {
   const svm = initializeSVM();
-  const client = new DlmmProClient(createSvmConnection(svm));
+  const connection = createSvmConnection(svm);
+  const client = new DlmmProClient(connection);
   const inputAmount = new BN(50_000);
 
   let market: Market;
@@ -109,6 +110,51 @@ describe("swap", () => {
     const { tx } = await client.pool.swap(swapArgs);
     expect(accounts(tx)).toContain(tickArrayBitmapExtension.toBase58());
     sendTransaction(svm, tx, [market.swapper]);
+  });
+
+  it("reads the pool and its bitmap extension in one request", async () => {
+    const plain = await initializeStaticPool(svm, client, market);
+    const extended = await initializeStaticPool(svm, client, market);
+    await seedPoolLiquidity(svm, client, market, extended);
+    const { tx: extensionTx, tickArrayBitmapExtension } =
+      await client.pool.initializeTickBitmapExtension({
+        pool: extended,
+        funder: market.payer.publicKey,
+      });
+    sendTransaction(svm, extensionTx, [market.payer]);
+
+    for (const address of [plain, extended]) {
+      const multiple = vi.spyOn(connection, "getMultipleAccountsInfo");
+      const single = vi.spyOn(connection, "getAccountInfo");
+      const { tickArrayBitmapExtension: extension, ...poolWithExtensions } =
+        await client.state.fetchPoolAndTickArrayBitmapExtension(address);
+      expect(multiple).toHaveBeenCalledTimes(1);
+      expect(single).not.toHaveBeenCalled();
+      multiple.mockRestore();
+      single.mockRestore();
+
+      expect(poolWithExtensions).toEqual(
+        await client.state.fetchPoolWithExtensions(address),
+      );
+      expect(extension).toEqual(
+        address === extended
+          ? await client.state.fetchTickArrayBitmapExtension(
+              tickArrayBitmapExtension,
+            )
+          : null,
+      );
+    }
+
+    const single = vi.spyOn(connection, "getAccountInfo");
+    await client.pool.quoteExactIn({
+      pool: extended,
+      inputAmount,
+      swapForY: false,
+    });
+    const reads = single.mock.calls.map(([address]) => address.toString());
+    single.mockRestore();
+    expect(reads).not.toContain(extended.toBase58());
+    expect(reads).not.toContain(tickArrayBitmapExtension.toBase58());
   });
 
   it("creates the user's associated token accounts when none are passed", async () => {

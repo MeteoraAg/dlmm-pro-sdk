@@ -209,17 +209,11 @@ export class PoolService extends DlmmProProgram {
     tickIdLimit?: number | null,
   ): Promise<QuotedSwapAccounts & { quoteParams: QuoteExactInParams }> {
     const { swapForY } = params;
-    const { pool, extensions } = await this.state.fetchPoolWithExtensions(
-      params.pool,
-    );
-    const extensionAddress = deriveTickArrayBitmapExtension(
-      params.pool,
-      this.programId,
-    );
-    const extensionState =
-      pool.isBitmapExtensionInitialized === 1
-        ? await this.state.fetchTickArrayBitmapExtension(extensionAddress)
-        : null;
+    const {
+      pool,
+      extensions,
+      tickArrayBitmapExtension: extensionState,
+    } = await this.state.fetchPoolAndTickArrayBitmapExtension(params.pool);
     const selection = tickArraysForSwap({
       pool: params.pool,
       poolState: pool,
@@ -269,7 +263,7 @@ export class PoolService extends DlmmProProgram {
       },
       tickArrays: selection.tickArrays,
       tickArrayBitmapExtension: selection.requiresBitmapExtension
-        ? extensionAddress
+        ? deriveTickArrayBitmapExtension(params.pool, this.programId)
         : null,
     };
   }
@@ -548,21 +542,15 @@ export class PoolService extends DlmmProProgram {
     tickId: number;
   }): Promise<{ tx: Transaction }> {
     const sqrtPrice = getSqrtPriceFromTickId(params.tickId);
-    const pool = await this.state.fetchPool(params.pool);
+    const { pool, tickArrayBitmapExtension: extensionState } =
+      await this.state.fetchPoolAndTickArrayBitmapExtension(params.pool);
     // On that price already, the direction the program counts as reached
     // leaves the pool as is.
     const swapForY = pool.sqrtPrice.eq(sqrtPrice)
       ? pool.tickCurrentId < params.tickId
       : pool.sqrtPrice.gt(sqrtPrice);
-    const tickArrayBitmapExtension =
-      pool.isBitmapExtensionInitialized === 1
-        ? deriveTickArrayBitmapExtension(params.pool, this.programId)
-        : null;
     const readMint = transferFeeMintReader(this.connection, this.commitment);
-    const [extensionState, inputMint, { epoch }, resolved] = await Promise.all([
-      tickArrayBitmapExtension
-        ? this.state.fetchTickArrayBitmapExtension(tickArrayBitmapExtension)
-        : null,
+    const [inputMint, { epoch }, resolved] = await Promise.all([
       readMint(swapForY ? pool.tokenXMint : pool.tokenYMint),
       readClock(this.connection, this.commitment),
       this.swapAccounts(
@@ -606,7 +594,12 @@ export class PoolService extends DlmmProProgram {
         },
         resolved.remainingAccountsInfo,
       )
-      .accountsPartial({ ...resolved.accounts, tickArrayBitmapExtension })
+      .accountsPartial({
+        ...resolved.accounts,
+        tickArrayBitmapExtension: extensionState
+          ? deriveTickArrayBitmapExtension(params.pool, this.programId)
+          : null,
+      })
       .remainingAccounts([
         ...resolved.remainingAccounts,
         ...tickArrayMetas(tickArrays),

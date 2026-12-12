@@ -8,7 +8,10 @@ import {
 import { ACCESS_REGISTRY_PROGRAM_ID } from "../constants";
 import type { DlmmProProvider } from "../dlmm_pro";
 import { createAccessRegistryProgram } from "../helpers/create_program";
-import { derivePoolAuthority } from "../helpers/pda";
+import {
+  derivePoolAuthority,
+  deriveTickArrayBitmapExtension,
+} from "../helpers/pda";
 import type { AccessRegistry } from "../idl/access-registry/access_registry";
 import type { DlmmPro } from "../idl/dlmm-pro/dlmm_pro";
 import {
@@ -103,6 +106,40 @@ export class StateService {
     return {
       pool: this.program.coder.accounts.decode<Pool>("pool", data),
       extensions: decodePoolExtensionsFromData(data),
+    };
+  }
+
+  /**
+   * The pool with its extensions, and its tick array bitmap extension, in one
+   * read. `tickArrayBitmapExtension` is `null` when the pool has none.
+   */
+  async fetchPoolAndTickArrayBitmapExtension(poolAddress: PublicKey): Promise<{
+    pool: Pool;
+    extensions: DecodedPoolExtensions;
+    tickArrayBitmapExtension: TickArrayBitmapExtension | null;
+  }> {
+    const programId = this.program.programId;
+    const extensionAddress = deriveTickArrayBitmapExtension(
+      poolAddress,
+      programId,
+    );
+    const [poolInfo, extensionInfo] =
+      await this.connection.getMultipleAccountsInfo(
+        [poolAddress, extensionAddress],
+        this.commitment,
+      );
+    const data = this.ownedData(poolAddress, poolInfo, programId);
+    const pool = this.program.coder.accounts.decode<Pool>("pool", data);
+    return {
+      pool,
+      extensions: decodePoolExtensionsFromData(data),
+      tickArrayBitmapExtension:
+        pool.isBitmapExtensionInitialized === 1
+          ? this.program.coder.accounts.decode<TickArrayBitmapExtension>(
+              "tickArrayBitmapExtension",
+              this.ownedData(extensionAddress, extensionInfo, programId),
+            )
+          : null,
     };
   }
 

@@ -56,6 +56,7 @@
 - [State Functions](#state-functions)
   - [fetchPool](#fetchpool)
   - [fetchPoolWithExtensions](#fetchpoolwithextensions)
+  - [fetchPoolAndTickArrayBitmapExtension](#fetchpoolandtickarraybitmapextension)
   - [fetchPositionArrayWithPositions](#fetchpositionarraywithpositions)
   - [fetchPoolAndPositionArray](#fetchpoolandpositionarray)
   - [fetchTickArraysWithTicks](#fetchtickarrayswithticks)
@@ -2776,6 +2777,45 @@ const rewardMint = extensions.rewards?.[CREATOR_REWARD_INDEX].mint;
 
 ---
 
+### fetchPoolAndTickArrayBitmapExtension
+
+**Function**
+
+```typescript
+fetchPoolAndTickArrayBitmapExtension(poolAddress): Promise<{
+  pool: Pool;
+  extensions: DecodedPoolExtensions;
+  tickArrayBitmapExtension: TickArrayBitmapExtension | null;
+}>
+```
+
+**Parameters**
+
+```typescript
+poolAddress: PublicKey; // Pool address
+```
+
+**Returns**
+
+The pool and its extensions as `fetchPoolWithExtensions` returns them, with
+the pool's tick array bitmap extension, from one RPC request.
+`tickArrayBitmapExtension` is `null` when the pool has none.
+
+**Example**
+
+```typescript
+const { pool: poolState, tickArrayBitmapExtension } =
+  await client.state.fetchPoolAndTickArrayBitmapExtension(pool);
+const selection = tickArraysForSwap({
+  pool,
+  poolState,
+  extensionState: tickArrayBitmapExtension,
+  swapForY: true,
+});
+```
+
+---
+
 ### fetchPositionArrayWithPositions
 
 **Function**
@@ -3138,14 +3178,11 @@ type QuoteExactInResult = {
 **Example**
 
 ```typescript
-const { pool: poolState, extensions } =
-  await client.state.fetchPoolWithExtensions(pool);
-const bitmapExtension =
-  poolState.isBitmapExtensionInitialized === 1
-    ? await client.state.fetchTickArrayBitmapExtension(
-        deriveTickArrayBitmapExtension(pool),
-      )
-    : null;
+const {
+  pool: poolState,
+  extensions,
+  tickArrayBitmapExtension: bitmapExtension,
+} = await client.state.fetchPoolAndTickArrayBitmapExtension(pool);
 const selection = tickArraysForSwap({
   pool,
   poolState,
