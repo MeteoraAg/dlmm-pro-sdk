@@ -138,6 +138,52 @@ export class StateService {
     };
   }
 
+  /**
+   * The pool and one of its position arrays in one read. The positions are
+   * decoded with the pool's liquidity-mining extension bit.
+   */
+  async fetchPoolAndPositionArray(
+    poolAddress: PublicKey,
+    positionArrayAddress: PublicKey,
+  ): Promise<{
+    pool: Pool;
+    positionArray: PositionArray;
+    positions: DecodedPosition[] | DecodedPositionWithReward[];
+  }> {
+    const [poolInfo, positionArrayInfo] =
+      await this.connection.getMultipleAccountsInfo(
+        [poolAddress, positionArrayAddress],
+        this.commitment,
+      );
+    const programId = this.program.programId;
+    const pool = this.program.coder.accounts.decode<Pool>(
+      "pool",
+      this.ownedData(poolAddress, poolInfo, programId),
+    );
+    const data = this.ownedData(
+      positionArrayAddress,
+      positionArrayInfo,
+      programId,
+    );
+    const positionArray = this.program.coder.accounts.decode<PositionArray>(
+      "positionArray",
+      data,
+    );
+    if (!positionArray.pool.equals(poolAddress)) {
+      throw new Error(
+        `Position ${positionArrayAddress.toBase58()} does not belong to pool ${poolAddress.toBase58()}`,
+      );
+    }
+    return {
+      pool,
+      positionArray,
+      positions: decodePositionsFromData(
+        data,
+        isSupportExtension(pool.extensions, PoolExtension.LiquidityMining),
+      ),
+    };
+  }
+
   async fetchLimitOrder(limitOrderAddress: PublicKey): Promise<LimitOrder> {
     return this.fetchAccount(limitOrderAddress, "limitOrder");
   }

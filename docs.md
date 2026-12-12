@@ -57,6 +57,7 @@
   - [fetchPool](#fetchpool)
   - [fetchPoolWithExtensions](#fetchpoolwithextensions)
   - [fetchPositionArrayWithPositions](#fetchpositionarraywithpositions)
+  - [fetchPoolAndPositionArray](#fetchpoolandpositionarray)
   - [fetchTickArraysWithTicks](#fetchtickarrayswithticks)
   - [decodeLimitOrderData](#decodelimitorderdata)
   - [decodeObservations](#decodeobservations)
@@ -2815,6 +2816,45 @@ type DecodedPositionWithReward = DecodedPosition & {
   rewards: { growthInsideCheckpoint: BN; pendingAmount: BN }[];
 };
 ```
+
+---
+
+### fetchPoolAndPositionArray
+
+**Function**
+
+```typescript
+fetchPoolAndPositionArray(poolAddress, positionArrayAddress): Promise<{
+  pool: Pool;
+  positionArray: PositionArray;
+  positions: DecodedPosition[] | DecodedPositionWithReward[];
+}>
+```
+
+**Parameters**
+
+```typescript
+poolAddress: PublicKey; // Pool address
+positionArrayAddress: PublicKey; // derivePosition(nftMint)
+```
+
+**Returns**
+
+The pool, with the position array's header and slots as
+`fetchPositionArrayWithPositions` returns them, from one RPC request. The
+slots are decoded with the pool's liquidity-mining extension, so no
+`withReward` is passed.
+
+**Example**
+
+```typescript
+const { pool: poolState, positions } =
+  await client.state.fetchPoolAndPositionArray(pool, derivePosition(nftMint));
+```
+
+**Notes**
+
+- Throws an `Error` when the position array belongs to another pool.
 
 ---
 

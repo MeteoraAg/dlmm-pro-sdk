@@ -51,9 +51,12 @@ import {
   type AddLiquidityImbalanceParameters,
   type AddLiquidityImbalanceSlippage,
   type AddLiquidityParameters,
+  type DecodedPosition,
+  type DecodedPositionWithReward,
   type DecodedTick,
   type LockVestingPositionParameters,
   type Pool,
+  type PositionArray,
   type RemoveLiquidityByBpsParameters,
   type RemoveLiquidityParameters,
   type RemovePositionParameters,
@@ -265,6 +268,10 @@ function requireTick(
 }
 
 type UserTokenAccounts = { userTokenX: PublicKey; userTokenY: PublicKey };
+type PositionArrayWithPositions = {
+  positionArray: PositionArray;
+  positions: DecodedPosition[] | DecodedPositionWithReward[];
+};
 type UserTokenParams = Pick<
   PositionTokenAccounts,
   | "signer"
@@ -460,8 +467,11 @@ export class PositionService extends DlmmProProgram {
    * rest contribute what is already pending.
    */
   async getClaimableFees(params: ClaimableFeesParams): Promise<ClaimableFees> {
-    const pool = await this.state.fetchPool(params.pool);
-    return this.claimableFees(params.pool, pool, params.nftMint, params.bitmap);
+    const { pool, ...position } = await this.state.fetchPoolAndPositionArray(
+      params.pool,
+      derivePosition(params.nftMint, this.programId),
+    );
+    return this.claimableFees(params.pool, pool, position, params.bitmap);
   }
 
   /**
@@ -475,7 +485,10 @@ export class PositionService extends DlmmProProgram {
     claimable: ClaimableFees;
     parameters: AddLiquidityImbalanceParameters;
   }> {
-    const pool = await this.state.fetchPool(params.pool);
+    const { pool, ...position } = await this.state.fetchPoolAndPositionArray(
+      params.pool,
+      derivePosition(params.nftMint, this.programId),
+    );
     const accounts = {
       pool: params.pool,
       nftMint: params.nftMint,
@@ -492,7 +505,7 @@ export class PositionService extends DlmmProProgram {
     };
     const [claimable, feeMints, tokens, claimAccounts, depositAccounts] =
       await Promise.all([
-        this.claimableFees(params.pool, pool, params.nftMint, params.bitmap),
+        this.claimableFees(params.pool, pool, position, params.bitmap),
         params.maxAmountX === undefined || params.maxAmountY === undefined
           ? Promise.all([
               readTransferFeeMint(
@@ -984,23 +997,13 @@ export class PositionService extends DlmmProProgram {
   private async claimableFees(
     poolAddress: PublicKey,
     pool: Pool,
-    nftMint: PublicKey,
+    { positionArray, positions }: PositionArrayWithPositions,
     bitmap: BN | undefined,
   ): Promise<ClaimableFees> {
     const withReward = isSupportExtension(
       pool.extensions,
       PoolExtension.LiquidityMining,
     );
-    const positionAddress = derivePosition(nftMint, this.programId);
-    const { positionArray, positions } =
-      await this.state.fetchPositionArrayWithPositions(positionAddress, {
-        withReward,
-      });
-    if (!positionArray.pool.equals(poolAddress)) {
-      throw new Error(
-        `Position ${positionAddress.toBase58()} does not belong to pool ${poolAddress.toBase58()}`,
-      );
-    }
 
     const selected =
       bitmap === undefined

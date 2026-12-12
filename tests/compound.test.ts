@@ -5,17 +5,19 @@ import {
   TOKEN_2022_PROGRAM_ID,
 } from "@solana/spl-token";
 import { Transaction } from "@solana/web3.js";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import {
   calculateTransferFeeExcludedAmount,
   deriveTickArray,
   DlmmProClient,
+  encodePoolExtensions,
   findNftAccount,
   getAmountsFromLiquidity,
   getLiquidityFromAmounts,
   getSqrtPriceFromTickId,
   liquidityBitmap,
   PoolErrorCode,
+  PoolExtension,
   PositionDelegatePermission,
   positionDelegatePermissionMask,
   positionTotalLiquidity,
@@ -31,6 +33,7 @@ import {
   createFundedMarket,
   createSvmConnection,
   createToken2022Mint,
+  defaultStaticConfigArgs,
   getTokenAmount,
   initializeStaticPool,
   initializeSVM,
@@ -57,7 +60,8 @@ const CLEAR_RANGE_A = new BN(7_000_000);
 
 describe("fee compounding", () => {
   const svm = initializeSVM();
-  const client = new DlmmProClient(createSvmConnection(svm));
+  const connection = createSvmConnection(svm);
+  const client = new DlmmProClient(connection);
 
   let market: Market;
 
@@ -139,6 +143,59 @@ describe("fee compounding", () => {
     expect(getTokenAmount(svm, market.lpTokenY).sub(yBefore).toString()).toBe(
       full.feeY.toString(),
     );
+  });
+
+  it("reads the pool and the position array in one request", async () => {
+    const plain = await initializeStaticPool(svm, client, market);
+    const mining = await initializeStaticPool(svm, client, market, {
+      configArgs: {
+        ...defaultStaticConfigArgs(),
+        extensions: encodePoolExtensions([PoolExtension.LiquidityMining]),
+      },
+    });
+
+    for (const { pool, withReward } of [
+      { pool: plain, withReward: false },
+      { pool: mining, withReward: true },
+    ]) {
+      const opened = await openFundedPosition(svm, client, market, pool, [
+        RANGE_A,
+      ]);
+      const multiple = vi.spyOn(connection, "getMultipleAccountsInfo");
+      const single = vi.spyOn(connection, "getAccountInfo");
+      const { pool: poolState, ...position } =
+        await client.state.fetchPoolAndPositionArray(pool, opened.position);
+      expect(multiple).toHaveBeenCalledTimes(1);
+      expect(single).not.toHaveBeenCalled();
+      multiple.mockRestore();
+      single.mockRestore();
+
+      expect(poolState).toEqual(await client.state.fetchPool(pool));
+      expect(position).toEqual(
+        await client.state.fetchPositionArrayWithPositions(opened.position, {
+          withReward,
+        }),
+      );
+      expect("rewards" in position.positions[0]).toBe(withReward);
+    }
+  });
+
+  it("rejects a position array of another pool", async () => {
+    const first = await initializeStaticPool(svm, client, market);
+    const second = await initializeStaticPool(svm, client, market);
+    const opened = await openFundedPosition(svm, client, market, first, [
+      RANGE_A,
+    ]);
+
+    await expect(
+      client.state.fetchPoolAndPositionArray(second, opened.position),
+    ).rejects.toThrow(/does not belong to pool/);
+    await expect(
+      client.position.getClaimableFees({
+        pool: second,
+        nftMint: opened.nftMint,
+      }),
+    ).rejects.toThrow(/does not belong to pool/);
   });
 
   it("claims and redeposits fees into one slot", async () => {
