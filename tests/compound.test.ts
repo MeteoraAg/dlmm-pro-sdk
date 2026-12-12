@@ -165,10 +165,13 @@ describe("fee compounding", () => {
       const single = vi.spyOn(connection, "getAccountInfo");
       const { pool: poolState, ...position } =
         await client.state.fetchPoolAndPositionArray(pool, opened.position);
-      expect(multiple).toHaveBeenCalledTimes(1);
-      expect(single).not.toHaveBeenCalled();
+      const requests = {
+        multiple: multiple.mock.calls.length,
+        single: single.mock.calls.length,
+      };
       multiple.mockRestore();
       single.mockRestore();
+      expect(requests).toEqual({ multiple: 1, single: 0 });
 
       expect(poolState).toEqual(await client.state.fetchPool(pool));
       expect(position).toEqual(

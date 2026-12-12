@@ -2,6 +2,7 @@ import { BN } from "@coral-xyz/anchor";
 import {
   ExtensionType,
   getAssociatedTokenAddressSync,
+  NATIVE_MINT,
   TOKEN_2022_PROGRAM_ID,
 } from "@solana/spl-token";
 import { PublicKey, Transaction } from "@solana/web3.js";
@@ -20,6 +21,7 @@ import {
   big,
   createAndFundWallet,
   createFundedMarket,
+  createNativeMint,
   createSvmConnection,
   createToken2022Mint,
   getTokenAmount,
@@ -128,10 +130,13 @@ describe("swap", () => {
       const single = vi.spyOn(connection, "getAccountInfo");
       const { tickArrayBitmapExtension: extension, ...poolWithExtensions } =
         await client.state.fetchPoolAndTickArrayBitmapExtension(address);
-      expect(multiple).toHaveBeenCalledTimes(1);
-      expect(single).not.toHaveBeenCalled();
+      const requests = {
+        multiple: multiple.mock.calls.length,
+        single: single.mock.calls.length,
+      };
       multiple.mockRestore();
       single.mockRestore();
+      expect(requests).toEqual({ multiple: 1, single: 0 });
 
       expect(poolWithExtensions).toEqual(
         await client.state.fetchPoolWithExtensions(address),
@@ -420,6 +425,30 @@ describe("swap", () => {
 
       expect(await priceOf(withFee)).toEqual(priceAt(-300, -301));
       expect(getTokenAmount(svm, swapperTokenX).eq(xBefore)).toBe(true);
+    });
+
+    it("wraps the one unit of a SOL input and unwraps it after", async () => {
+      createNativeMint(svm);
+      const empty = await initializeStaticPool(svm, client, {
+        ...market,
+        tokenYMint: NATIVE_MINT,
+      });
+      const user = createAndFundWallet(svm);
+
+      const { tx } = await client.pool.syncPoolPrice({
+        pool: empty,
+        user: user.publicKey,
+        tickId: 300,
+      });
+      sendTransaction(svm, tx, [user]);
+
+      expect(await priceOf(empty)).toEqual(priceAt(300, 300));
+      expect(
+        accountExists(
+          svm,
+          getAssociatedTokenAddressSync(NATIVE_MINT, user.publicKey),
+        ),
+      ).toBe(false);
     });
 
     it("rejects a tick outside the tick range", async () => {

@@ -2,10 +2,8 @@ import { BN, type IdlEvents } from "@coral-xyz/anchor";
 import {
   ExtensionType,
   getAssociatedTokenAddressSync,
-  MintLayout,
   NATIVE_MINT,
   TOKEN_2022_PROGRAM_ID,
-  TOKEN_PROGRAM_ID,
 } from "@solana/spl-token";
 import {
   Keypair,
@@ -31,12 +29,14 @@ import {
   tickArraysForTickIds,
   wrapSOLInstruction,
   type DlmmProTypes,
+  type FeeLimit,
 } from "../src";
 import {
   accountExists,
   big,
   createAndFundWallet,
   createFundedMarket,
+  createNativeMint,
   createSvmConnection,
   createToken2022Mint,
   defaultStaticConfigArgs,
@@ -836,15 +836,18 @@ describe("limit orders", () => {
       tickId: number;
       amount?: BN;
       maxTickArrays?: number;
+      minimumOutputAmount?: BN;
+      feeLimit?: FeeLimit;
       owner?: Keypair;
+      payer?: Keypair;
     }) {
-      const { owner = market.swapper, ...order } = args;
+      const { owner = market.swapper, payer = owner, ...order } = args;
       const nftMint = Keypair.generate();
       const built = await client.limitOrder.openCrossedLimitOrder({
         ...order,
         nftMint: nftMint.publicKey,
         owner: owner.publicKey,
-        payer: owner.publicKey,
+        payer: payer.publicKey,
         amount: args.amount ?? amount,
       });
       return { ...built, nftMint, owner };
@@ -905,19 +908,20 @@ describe("limit orders", () => {
 
     it("fills the asks resting on the tick before its own bid", async () => {
       const pool = await seededPool();
-      await openOrder({
+      const ask = await openOrder({
         pool,
         isAskSide: true,
         ticks: [{ id: 10, amount: orderAmount }],
       });
 
       const built = await buildCrossed({ pool, isAskSide: false, tickId: 10 });
-      send(built);
+      const { limitOrderFee } = findEvent(send(built), "evtSwap");
 
       expect(await tickOf(pool)).toBe(10);
       expect(await resting(built)).toEqual([
         { tickId: 10, amount: rest(built) },
       ]);
+      expectFilledAsk(await cancelAndClose({ pool, ...ask }), limitOrderFee);
     });
 
     it("leaves the price where it is when the tick does not cross it", async () => {
@@ -961,7 +965,8 @@ describe("limit orders", () => {
 
     it("reverts when more liquidity sits before the tick than the quote saw", async () => {
       const pool = await seededPool();
-      // An ask past the tick keeps the tick array of both in the quote.
+      // The ask on tick 100 puts the tick array of ticks 5 and 10 in the quote,
+      // so the swap built here loads the ask opened on tick 5 afterwards.
       await openOrder({
         pool,
         isAskSide: true,
@@ -1055,27 +1060,7 @@ describe("limit orders", () => {
     });
 
     it("creates the token accounts and wraps SOL once for both instructions", async () => {
-      const nativeMint = Buffer.alloc(MintLayout.span);
-      MintLayout.encode(
-        {
-          mintAuthorityOption: 0,
-          mintAuthority: PublicKey.default,
-          supply: 0n,
-          decimals: 9,
-          isInitialized: true,
-          freezeAuthorityOption: 0,
-          freezeAuthority: PublicKey.default,
-        },
-        nativeMint,
-      );
-      svm.setAccount(NATIVE_MINT, {
-        lamports: Number(
-          svm.minimumBalanceForRentExemption(BigInt(nativeMint.length)),
-        ),
-        data: nativeMint,
-        owner: TOKEN_PROGRAM_ID,
-        executable: false,
-      });
+      createNativeMint(svm);
       const wrapped = getOrCreateAssociatedTokenAccount(
         svm,
         market.payer,
@@ -1122,6 +1107,66 @@ describe("limit orders", () => {
           ),
         ).toBe(false);
       }
+    });
+
+    it("bounds the swap with the minimum output and the fee limit", async () => {
+      const pool = await seededPool();
+      const order = { pool, isAskSide: false, tickId: 10 };
+      const { quote } = await buildCrossed(order);
+      const output = quote.transferFeeExcludedOutAmount;
+
+      const minimum = await buildCrossed({
+        ...order,
+        minimumOutputAmount: output.addn(1),
+      });
+      sendTransactionExpectingError(
+        svm,
+        minimum.tx,
+        [market.swapper, minimum.nftMint],
+        "ExceededSlippage",
+      );
+      const limited = await buildCrossed({
+        ...order,
+        feeLimit: {
+          maxTransferFeeInputMintBps: null,
+          maxTransferFeeOutputMintBps: null,
+          maxTradingFeeNumerator: new BN(0),
+        },
+      });
+      sendTransactionExpectingError(
+        svm,
+        limited.tx,
+        [market.swapper, limited.nftMint],
+        "ExceededSlippage",
+      );
+
+      send(await buildCrossed({ ...order, minimumOutputAmount: output }));
+
+      expect(await tickOf(pool)).toBe(10);
+    });
+
+    it("lets another wallet pay the rent and the fee", async () => {
+      const pool = await seededPool();
+      const owner = Keypair.generate();
+      mintSplTokenTo(svm, market.payer, market.tokenYMint, owner.publicKey);
+
+      const built = await buildCrossed({
+        pool,
+        isAskSide: false,
+        tickId: 10,
+        owner,
+        payer: market.payer,
+      });
+      sendTransaction(svm, built.tx, [market.payer, owner, built.nftMint]);
+
+      expect(await tickOf(pool)).toBe(10);
+      expect(
+        accountExists(
+          svm,
+          getAssociatedTokenAddressSync(market.tokenXMint, owner.publicKey),
+        ),
+      ).toBe(true);
+      expect(svm.getBalance(owner.publicKey) ?? 0n).toBe(0n);
     });
 
     it("reads the pool, each mint and the clock once", async () => {

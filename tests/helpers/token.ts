@@ -11,6 +11,8 @@ import {
   getAssociatedTokenAddressSync,
   getMintLen,
   MINT_SIZE,
+  MintLayout,
+  NATIVE_MINT,
   TOKEN_PROGRAM_ID,
   TOKEN_2022_PROGRAM_ID,
 } from "@solana/spl-token";
@@ -149,6 +151,29 @@ export function createToken2022Mint(
   );
   sendTransaction(svm, tx, [payer, mint]);
   return mint.publicKey;
+}
+
+/** Puts the native mint in place; LiteSVM does not ship it. */
+export function createNativeMint(svm: LiteSVM): void {
+  const data = Buffer.alloc(MintLayout.span);
+  MintLayout.encode(
+    {
+      mintAuthorityOption: 0,
+      mintAuthority: PublicKey.default,
+      supply: 0n,
+      decimals: 9,
+      isInitialized: true,
+      freezeAuthorityOption: 0,
+      freezeAuthority: PublicKey.default,
+    },
+    data,
+  );
+  svm.setAccount(NATIVE_MINT, {
+    lamports: Number(svm.minimumBalanceForRentExemption(BigInt(data.length))),
+    data,
+    owner: TOKEN_PROGRAM_ID,
+    executable: false,
+  });
 }
 
 export function getOrCreateAssociatedTokenAccount(
