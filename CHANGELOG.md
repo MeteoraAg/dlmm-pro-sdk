@@ -57,7 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pool creation now throws `InvalidParameters` for a dynamic fee `reductionFactor` of `MAX_BASIS_POINT`, which dlmm-pro 0.2.0 rejects.
 - `quoteExactIn` now throws `AmountIsZero` when the input mint's transfer fee takes the whole input, as dlmm-pro 0.2.0 does.
 - The builders that move tokens now read the user's token accounts and the transfer hooks in the same RPC round trip, one round trip fewer than before.
-- `getClaimableFees` and `compoundFees` now read the pool and the position array in one RPC request, which leaves each with two round trips.
+- `getClaimableFees` and `compoundFees` now read the pool and the position array in one RPC request.
 - `compoundFees` now reads each mint account once per call.
 - `quoteExactIn` now reads the pool and its tick array bitmap extension in one RPC request, one round trip fewer than before on a pool that has the extension.
 - `cancelLimitOrder` without `tickIds` now reads the order in the same RPC round trip as the pool, one round trip fewer than before.
