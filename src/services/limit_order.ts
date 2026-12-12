@@ -532,14 +532,11 @@ export class LimitOrderService extends DlmmProProgram {
     assertU64(minAmountY, "minAmountY");
     const limitOrder = deriveLimitOrder(params.nftMint, this.programId);
     const referralToken = params.referralToken;
-    const tickIds =
-      params.tickIds ??
-      (await this.state.decodeLimitOrderData(limitOrder))
-        .filter((order) => !order.amount.isZero() || !order.age.isZero())
-        .map((order) => order.tickId)
-        .sort((a, b) => a - b);
-    assertCancelTickIds(tickIds);
-    const [pool, transferHookReferral] = await Promise.all([
+    if (params.tickIds) {
+      assertCancelTickIds(params.tickIds);
+    }
+    const [tickIds, pool, transferHookReferral] = await Promise.all([
+      params.tickIds ?? this.uncanceledTickIds(limitOrder),
       this.state.fetchPool(params.pool),
       this.referralHook(
         params.pool,
@@ -645,6 +642,16 @@ export class LimitOrderService extends DlmmProProgram {
 
     tx.feePayer = params.signer;
     return { tx };
+  }
+
+  /** The ticks of an order not yet canceled, ascending. */
+  private async uncanceledTickIds(limitOrder: PublicKey): Promise<number[]> {
+    const tickIds = (await this.state.decodeLimitOrderData(limitOrder))
+      .filter((order) => !order.amount.isZero() || !order.age.isZero())
+      .map((order) => order.tickId)
+      .sort((a, b) => a - b);
+    assertCancelTickIds(tickIds);
+    return tickIds;
   }
 
   async closeLimitOrder(params: {
