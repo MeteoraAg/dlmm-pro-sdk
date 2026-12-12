@@ -275,6 +275,9 @@ type UserTokenParams = Pick<
   | "tokenXProgram"
   | "tokenYProgram"
 >;
+type ResolvedTokenAccounts = Awaited<
+  ReturnType<PositionService["tokenAccounts"]>
+>;
 
 export class PositionService extends DlmmProProgram {
   /** The `nftMint` keypair must co-sign the transaction; the program initializes it as a new mint. */
@@ -473,24 +476,47 @@ export class PositionService extends DlmmProProgram {
     parameters: AddLiquidityImbalanceParameters;
   }> {
     const pool = await this.state.fetchPool(params.pool);
-    const [claimable, feeMints] = await Promise.all([
-      this.claimableFees(params.pool, pool, params.nftMint, params.bitmap),
-      params.maxAmountX === undefined || params.maxAmountY === undefined
-        ? Promise.all([
-            readTransferFeeMint(
-              this.connection,
-              params.tokenXMint,
-              this.commitment,
-            ),
-            readTransferFeeMint(
-              this.connection,
-              params.tokenYMint,
-              this.commitment,
-            ),
-            readClock(this.connection, this.commitment),
-          ])
-        : null,
-    ]);
+    const accounts = {
+      pool: params.pool,
+      nftMint: params.nftMint,
+      owner: params.owner,
+      signer: params.signer,
+      nftAccount: params.nftAccount,
+      tokenXMint: params.tokenXMint,
+      tokenYMint: params.tokenYMint,
+      ...this.userTokenAccounts(params, pool, params.owner),
+      tokenXProgram: params.tokenXProgram,
+      tokenYProgram: params.tokenYProgram,
+      transferHookX: params.transferHookX,
+      transferHookY: params.transferHookY,
+    };
+    const [claimable, feeMints, tokens, claimAccounts, depositAccounts] =
+      await Promise.all([
+        this.claimableFees(params.pool, pool, params.nftMint, params.bitmap),
+        params.maxAmountX === undefined || params.maxAmountY === undefined
+          ? Promise.all([
+              readTransferFeeMint(
+                this.connection,
+                params.tokenXMint,
+                this.commitment,
+              ),
+              readTransferFeeMint(
+                this.connection,
+                params.tokenYMint,
+                this.commitment,
+              ),
+              readClock(this.connection, this.commitment),
+            ])
+          : null,
+        // The claim pays into the owner's accounts and the deposit draws on them,
+        // so only a cap the caller set is wrapped.
+        this.userTokens(params, pool, params.owner, {
+          maxAmountX: params.maxAmountX ?? null,
+          maxAmountY: params.maxAmountY ?? null,
+        }),
+        this.tokenAccounts(accounts, "withdraw", pool),
+        this.tokenAccounts(accounts, "deposit", pool),
+      ]);
     const target = claimable.slots[params.index];
     if (!target) {
       throw PoolError.invalidParameters("index must be a slot of the position");
@@ -539,52 +565,32 @@ export class PositionService extends DlmmProProgram {
     };
     this.validateAddLiquidityImbalance(parameters);
 
-    const accounts = {
-      pool: params.pool,
-      nftMint: params.nftMint,
-      owner: params.owner,
-      signer: params.signer,
-      nftAccount: params.nftAccount,
-      tokenXMint: params.tokenXMint,
-      tokenYMint: params.tokenYMint,
-      ...this.userTokenAccounts(params, pool, params.owner),
-      tokenXProgram: params.tokenXProgram,
-      tokenYProgram: params.tokenYProgram,
-      transferHookX: params.transferHookX,
-      transferHookY: params.transferHookY,
-    };
-    // The claim pays into the owner's accounts and the deposit draws on them,
-    // so only a cap the caller set is wrapped.
-    const [tokens, claimIxs, deposit] = await Promise.all([
-      this.userTokens(params, pool, params.owner, {
-        maxAmountX: params.maxAmountX ?? null,
-        maxAmountY: params.maxAmountY ?? null,
-      }),
-      this.claimFeeIxs(
-        {
-          ...accounts,
-          bitmap: claimable.bitmap,
-          tickRanges: claimable.tickRanges,
-          minAmountX: params.minAmountX,
-          minAmountY: params.minAmountY,
-        },
-        pool,
-      ),
-      this.liquidityAccounts(
-        {
-          ...accounts,
-          tickRanges: [
-            {
-              tickLowerId: target.tickLowerId,
-              tickUpperId: target.tickUpperId,
-            },
-          ],
-          tickArrayBitmapExtension: params.tickArrayBitmapExtension,
-        },
-        "deposit",
-        pool,
-      ),
-    ]);
+    const claimIxs = await this.claimFeeIxs(
+      {
+        ...accounts,
+        bitmap: claimable.bitmap,
+        tickRanges: claimable.tickRanges,
+        minAmountX: params.minAmountX,
+        minAmountY: params.minAmountY,
+      },
+      pool,
+      claimAccounts,
+    );
+    const deposit = await this.liquidityAccounts(
+      {
+        ...accounts,
+        tickRanges: [
+          {
+            tickLowerId: target.tickLowerId,
+            tickUpperId: target.tickUpperId,
+          },
+        ],
+        tickArrayBitmapExtension: params.tickArrayBitmapExtension,
+      },
+      "deposit",
+      pool,
+      depositAccounts,
+    );
     const depositIx = await this.program.methods
       .addLiquidityImbalance(parameters, deposit.remainingAccountsInfo)
       .accountsPartial(deposit.accounts)
@@ -855,13 +861,15 @@ export class PositionService extends DlmmProProgram {
   private async claimFeeIxs(
     params: ClaimFeeParams & UserTokenAccounts,
     pool: Pool,
+    resolved?: ResolvedTokenAccounts,
   ): Promise<TransactionInstruction[]> {
     const minAmountX = params.minAmountX ?? new BN(0);
     const minAmountY = params.minAmountY ?? new BN(0);
     assertU64(minAmountX, "minAmountX");
     assertU64(minAmountY, "minAmountY");
     positionIndexesFromBitmap(params.bitmap);
-    const ctx = await this.tokenAccounts(params, "withdraw", pool);
+    const ctx =
+      resolved ?? (await this.tokenAccounts(params, "withdraw", pool));
     const refresh = await this.refreshFeesAndRewardsIx({
       pool: params.pool,
       nftMint: params.nftMint,
@@ -935,8 +943,9 @@ export class PositionService extends DlmmProProgram {
     params: PositionTokenAccounts & UserTokenAccounts,
     flow: "deposit" | "withdraw",
     pool: Pool,
+    resolved?: ResolvedTokenAccounts,
   ) {
-    const ctx = await this.tokenAccounts(params, flow, pool);
+    const ctx = resolved ?? (await this.tokenAccounts(params, flow, pool));
     const { tickSpacing, isBitmapExtensionInitialized } = pool;
     return {
       position: ctx.accounts.position,
