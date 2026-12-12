@@ -14,12 +14,13 @@ import {
   isUsableTickId,
   MAX_LIMIT_ORDER_DELEGATE_PERMISSION,
   readClock,
-  readTransferFeeMint,
   reserveTransferLegs,
   resolveInstructionHooks,
   tickArrayMetas,
   tickArraysForTickIds,
   tickIndexFromId,
+  transferFeeMintReader,
+  type TransferFeeMintReader,
 } from "../helpers";
 import {
   assertFeeLimit,
@@ -369,8 +370,9 @@ export class LimitOrderService extends DlmmProProgram {
     const [userToken] = this.resolveTokenAccounts(params.owner, [
       { mint: tokenMint, tokenProgram },
     ]);
+    const readMint = transferFeeMintReader(this.connection, this.commitment);
     const [transferFeeMint, { epoch }, swap, order] = await Promise.all([
-      readTransferFeeMint(this.connection, tokenMint, this.commitment),
+      readMint(tokenMint),
       readClock(this.connection, this.commitment),
       // The swap's token accounts serve the order too, so the SOL it wraps
       // covers the whole amount.
@@ -383,6 +385,7 @@ export class LimitOrderService extends DlmmProProgram {
           payer: params.payer,
           swapForY: isAskSide,
           wrapAmount: params.amount,
+          readMint,
         },
         pool,
       ),
@@ -397,6 +400,7 @@ export class LimitOrderService extends DlmmProProgram {
           tokenProgram,
           isAskSide,
           tickArrayIndexes: [tickIndexFromId(params.tickId, pool.tickSpacing)],
+          readMint,
         },
         pool,
       ),
@@ -421,6 +425,8 @@ export class LimitOrderService extends DlmmProProgram {
       referral?: PublicKey | null;
       nftAccount?: PublicKey;
       transferHook?: AccountMeta[];
+      /** Shares the builder's mint reads with the hooks. */
+      readMint?: TransferFeeMintReader;
     },
     pool: Pool,
   ) {
@@ -443,6 +449,7 @@ export class LimitOrderService extends DlmmProProgram {
           },
         },
       },
+      params.readMint,
     );
     const tickArrays =
       params.tickArrays ??

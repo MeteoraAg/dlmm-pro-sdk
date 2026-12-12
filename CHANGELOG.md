@@ -57,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `quoteExactIn` now throws `AmountIsZero` when the input mint's transfer fee takes the whole input, as dlmm-pro 0.2.0 does.
 - The builders that move tokens now read the user's token accounts and the transfer hooks in the same RPC round trip, one round trip fewer than before.
 - `getClaimableFees` and `compoundFees` now read the pool and the position array in one RPC request, which leaves each with two round trips.
+- `compoundFees`, `openCrossedLimitOrder` and `syncPoolPrice` now read each mint account once per call.
 - Rebuilt the LiteSVM test fixture `tests/fixtures/dlmm_pro.so` from dlmm-pro 0.2.0. The tests now run on litesvm 1.6.1, which loads its SBPF v3 binary.
 
 ## @meteora-ag/dlmm-pro-sdk [0.1.4] - [PR #29](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/29)

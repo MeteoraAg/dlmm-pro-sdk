@@ -3,6 +3,7 @@ import {
   getTransferHook,
   TOKEN_2022_PROGRAM_ID,
   addExtraAccountMetasForExecute,
+  type Mint,
 } from "@solana/spl-token";
 import {
   type AccountMeta,
@@ -10,7 +11,7 @@ import {
   type Connection,
   PublicKey,
 } from "@solana/web3.js";
-import { readTransferFeeMint } from "./account_reads";
+import { readTransferFeeMint, transferFeeMintReader } from "./account_reads";
 import { deriveReserve } from "./pda";
 import { remainingAccountsFromHooks, type HookKey } from "./remaining_accounts";
 
@@ -72,7 +73,20 @@ export async function getExtraAccountMetasForTransferHook(
   leg: TransferHookLeg,
   commitment?: Commitment,
 ): Promise<AccountMeta[]> {
-  const mint = await readTransferFeeMint(connection, leg.mint, commitment);
+  return transferHookMetas(
+    connection,
+    leg,
+    await readTransferFeeMint(connection, leg.mint, commitment),
+    commitment,
+  );
+}
+
+async function transferHookMetas(
+  connection: Connection,
+  leg: TransferHookLeg,
+  mint: Mint | null,
+  commitment?: Commitment,
+): Promise<AccountMeta[]> {
   if (!mint) {
     return [];
   }
@@ -108,7 +122,7 @@ export async function getExtraAccountMetasForTransferHook(
 /**
  * Pack hook metas for one instruction. A `metas` array is used as-is, even
  * when empty; otherwise the metas are resolved from `leg`. Keys with neither
- * are skipped.
+ * are skipped. `readMint` shares a builder's mint reads with the hooks.
  */
 export async function resolveInstructionHooks(
   connection: Connection,
@@ -116,6 +130,7 @@ export async function resolveInstructionHooks(
   hooks: Partial<
     Record<HookKey, { metas?: AccountMeta[]; leg?: TransferHookLeg }>
   >,
+  readMint = transferFeeMintReader(connection, commitment),
 ) {
   const resolved: Partial<Record<HookKey, AccountMeta[]>> = {};
   await Promise.all(
@@ -123,9 +138,10 @@ export async function resolveInstructionHooks(
       resolved[key as HookKey] =
         metas ??
         (leg &&
-          (await getExtraAccountMetasForTransferHook(
+          (await transferHookMetas(
             connection,
             leg,
+            await readMint(leg.mint),
             commitment,
           )));
     }),

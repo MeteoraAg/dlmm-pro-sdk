@@ -26,12 +26,13 @@ import {
   positionIndexesFromBitmap,
   positionTotalLiquidity,
   readClock,
-  readTransferFeeMint,
   reserveTransferLegs,
   resolveInstructionHooks,
   tickArrayIndexesForTickIds,
   tickArrayRemainingAccounts,
   tickArraysForTickIds,
+  transferFeeMintReader,
+  type TransferFeeMintReader,
   validateAddLiquidityByWeightParameters,
   validateBitmapLiquidities,
 } from "../helpers";
@@ -503,21 +504,14 @@ export class PositionService extends DlmmProProgram {
       transferHookX: params.transferHookX,
       transferHookY: params.transferHookY,
     };
+    const readMint = transferFeeMintReader(this.connection, this.commitment);
     const [claimable, feeMints, tokens, claimAccounts, depositAccounts] =
       await Promise.all([
         this.claimableFees(params.pool, pool, position, params.bitmap),
         params.maxAmountX === undefined || params.maxAmountY === undefined
           ? Promise.all([
-              readTransferFeeMint(
-                this.connection,
-                params.tokenXMint,
-                this.commitment,
-              ),
-              readTransferFeeMint(
-                this.connection,
-                params.tokenYMint,
-                this.commitment,
-              ),
+              readMint(params.tokenXMint),
+              readMint(params.tokenYMint),
               readClock(this.connection, this.commitment),
             ])
           : null,
@@ -527,8 +521,8 @@ export class PositionService extends DlmmProProgram {
           maxAmountX: params.maxAmountX ?? null,
           maxAmountY: params.maxAmountY ?? null,
         }),
-        this.tokenAccounts(accounts, "withdraw", pool),
-        this.tokenAccounts(accounts, "deposit", pool),
+        this.tokenAccounts(accounts, "withdraw", pool, readMint),
+        this.tokenAccounts(accounts, "deposit", pool, readMint),
       ]);
     const target = claimable.slots[params.index];
     if (!target) {
@@ -909,6 +903,7 @@ export class PositionService extends DlmmProProgram {
       UserTokenAccounts,
     flow: "deposit" | "withdraw",
     pool: Pool,
+    readMint?: TransferFeeMintReader,
   ) {
     const deposit = flow === "deposit";
     const { reserveX, reserveY, transferHookX, transferHookY } =
@@ -931,6 +926,7 @@ export class PositionService extends DlmmProProgram {
         transferHookX: { metas: params.transferHookX, leg: transferHookX },
         transferHookY: { metas: params.transferHookY, leg: transferHookY },
       },
+      readMint,
     );
     return {
       hooks,

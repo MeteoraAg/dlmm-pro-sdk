@@ -14,6 +14,7 @@ import {
   tickIndexFromId,
   readClock,
   readTransferFeeMint,
+  transferFeeMintReader,
   reserveTransferLegs,
   tickArrayMetas,
   validateInitializePoolWithDynamicParameters,
@@ -557,15 +558,12 @@ export class PoolService extends DlmmProProgram {
       pool.isBitmapExtensionInitialized === 1
         ? deriveTickArrayBitmapExtension(params.pool, this.programId)
         : null;
+    const readMint = transferFeeMintReader(this.connection, this.commitment);
     const [extensionState, inputMint, { epoch }, resolved] = await Promise.all([
       tickArrayBitmapExtension
         ? this.state.fetchTickArrayBitmapExtension(tickArrayBitmapExtension)
         : null,
-      readTransferFeeMint(
-        this.connection,
-        swapForY ? pool.tokenXMint : pool.tokenYMint,
-        this.commitment,
-      ),
+      readMint(swapForY ? pool.tokenXMint : pool.tokenYMint),
       readClock(this.connection, this.commitment),
       this.swapAccounts(
         {
@@ -576,6 +574,7 @@ export class PoolService extends DlmmProProgram {
           swapForY,
           // Wrapped SOL has no transfer fee, so a SOL input is the one unit.
           wrapAmount: new BN(1),
+          readMint,
         },
         pool,
       ),

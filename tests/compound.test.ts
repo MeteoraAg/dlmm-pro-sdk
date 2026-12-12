@@ -258,6 +258,29 @@ describe("fee compounding", () => {
     );
   });
 
+  it("reads each mint once", async () => {
+    const pool = await initializeStaticPool(svm, client, market);
+    const opened = await openFundedPosition(svm, client, market, pool, [
+      RANGE_A,
+      RANGE_B,
+    ]);
+    await accrueFees(svm, client, market, pool);
+
+    const spy = vi.spyOn(connection, "getAccountInfo");
+    await client.position.compoundFees({
+      ...lpAccounts(market, pool, opened.nftMint),
+      index: 0,
+    });
+    const reads = spy.mock.calls.map(([address]) => address.toString());
+    spy.mockRestore();
+
+    for (const mint of [market.tokenXMint, market.tokenYMint]) {
+      expect(
+        reads.filter((address) => address === mint.toBase58()),
+      ).toHaveLength(1);
+    }
+  });
+
   it("lets a delegate compound once the owner approves both token accounts", async () => {
     const pool = await initializeStaticPool(svm, client, market);
     const opened = await openFundedPosition(svm, client, market, pool, [

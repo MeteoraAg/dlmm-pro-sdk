@@ -26,6 +26,7 @@ import {
   tickArrayRemainingAccounts,
   unwrapSOLInstruction,
   wrapSOLInstruction,
+  type TransferFeeMintReader,
   type TransferHookLeg,
 } from "../helpers";
 import type { DlmmPro } from "../idl/dlmm-pro/dlmm_pro";
@@ -206,6 +207,8 @@ export class DlmmProProgram {
       transferHookY?: AccountMeta[];
       /** From `referralHook`. */
       referralHook?: { metas?: AccountMeta[]; leg?: TransferHookLeg };
+      /** Shares the builder's mint reads with the hooks. */
+      readMint?: TransferFeeMintReader;
     },
     pool: Pool,
   ) {
@@ -248,27 +251,32 @@ export class DlmmProProgram {
         owner: params.user,
         tokens,
       }),
-      resolveInstructionHooks(this.connection, this.commitment, {
-        transferHookX: {
-          metas: params.transferHookX,
-          leg: {
-            mint: params.tokenXMint,
-            source: xIsInput ? userTokenIn : reserveX,
-            destination: xIsInput ? reserveX : userTokenOut,
-            authority: xIsInput ? params.user : poolAuthority,
+      resolveInstructionHooks(
+        this.connection,
+        this.commitment,
+        {
+          transferHookX: {
+            metas: params.transferHookX,
+            leg: {
+              mint: params.tokenXMint,
+              source: xIsInput ? userTokenIn : reserveX,
+              destination: xIsInput ? reserveX : userTokenOut,
+              authority: xIsInput ? params.user : poolAuthority,
+            },
           },
-        },
-        transferHookY: {
-          metas: params.transferHookY,
-          leg: {
-            mint: params.tokenYMint,
-            source: xIsInput ? reserveY : userTokenIn,
-            destination: xIsInput ? userTokenOut : reserveY,
-            authority: xIsInput ? poolAuthority : params.user,
+          transferHookY: {
+            metas: params.transferHookY,
+            leg: {
+              mint: params.tokenYMint,
+              source: xIsInput ? reserveY : userTokenIn,
+              destination: xIsInput ? userTokenOut : reserveY,
+              authority: xIsInput ? poolAuthority : params.user,
+            },
           },
+          transferHookReferral: params.referralHook ?? {},
         },
-        transferHookReferral: params.referralHook ?? {},
-      }),
+        params.readMint,
+      ),
     ]);
 
     return {
