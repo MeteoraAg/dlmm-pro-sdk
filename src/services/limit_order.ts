@@ -22,6 +22,7 @@ import {
   tickIndexFromId,
 } from "../helpers";
 import {
+  assertFeeLimit,
   assertI32,
   assertTickIdLimit,
   assertU64,
@@ -32,7 +33,7 @@ import {
   calculateTransferFeeIncludedAmount,
   type QuotePartialFillResult,
 } from "../quote";
-import type { FeeLimit, OpenLimitOrderParameters } from "../types";
+import type { FeeLimit, OpenLimitOrderParameters, Pool } from "../types";
 import { PoolService } from "./pool";
 import { DlmmProProgram } from "./program";
 
@@ -184,76 +185,36 @@ export class LimitOrderService extends DlmmProProgram {
       },
     ];
     const [userToken] = this.resolveTokenAccounts(params.owner, tokens);
-    const reserve = deriveReserve(
-      params.tokenMint,
-      params.pool,
-      this.programId,
-    );
-    const [{ preInstructions, postInstructions }, hooks] = await Promise.all([
+    const [{ preInstructions, postInstructions }, order] = await Promise.all([
       this.prepareTokenAccounts({
         payer: params.payer,
         owner: params.owner,
         tokens,
       }),
-      resolveInstructionHooks(this.connection, this.commitment, {
-        [isAskSide ? "transferHookX" : "transferHookY"]: {
-          metas: params.transferHook,
-          leg: {
-            mint: params.tokenMint,
-            source: userToken,
-            destination: reserve,
-            authority: params.owner,
-          },
+      this.limitOrderAccounts(
+        {
+          ...params,
+          userToken,
+          tokenProgram,
+          isAskSide,
+          tickArrayIndexes: orderTickArrayIndexes(
+            params.parameters,
+            tickSpacing,
+          ),
         },
-      }),
+        pool,
+      ),
     ]);
-    const tickArrayIndexes = orderTickArrayIndexes(
-      params.parameters,
-      tickSpacing,
-    );
-    const tickArrays =
-      params.tickArrays ??
-      tickArrayIndexes.map((index) =>
-        deriveTickArray(params.pool, index, this.programId),
-      );
-    const tickArrayBitmapExtension =
-      params.tickArrayBitmapExtension !== undefined
-        ? params.tickArrayBitmapExtension
-        : bitmapExtensionForTickArrays(
-            params.pool,
-            pool.isBitmapExtensionInitialized,
-            tickArrayIndexes,
-            this.programId,
-          );
-    const limitOrder = deriveLimitOrder(params.nftMint, this.programId);
-    const nftAccount =
-      params.nftAccount ?? findNftAccount(params.nftMint, params.owner);
     const tx = await this.program.methods
-      .openLimitOrder(params.parameters, hooks.remainingAccountsInfo)
-      .accountsPartial({
-        pool: params.pool,
-        nftMint: params.nftMint,
-        nftAccount,
-        tickArrayBitmapExtension,
-        reserve,
-        tokenMint: params.tokenMint,
-        limitOrder,
-        userToken,
-        referral: params.referral ?? null,
-        payer: params.payer,
-        owner: params.owner,
-        tokenProgram,
-      })
-      .remainingAccounts([
-        ...hooks.remainingAccounts,
-        ...tickArrayMetas(tickArrays),
-      ])
+      .openLimitOrder(params.parameters, order.remainingAccountsInfo)
+      .accountsPartial(order.accounts)
+      .remainingAccounts(order.remainingAccounts)
       .preInstructions(preInstructions)
       .postInstructions(postInstructions)
       .transaction();
 
     tx.feePayer = params.payer;
-    return { tx, limitOrder, nftAccount };
+    return { tx, limitOrder: order.limitOrder, nftAccount: order.nftAccount };
   }
 
   /**
@@ -289,47 +250,33 @@ export class LimitOrderService extends DlmmProProgram {
     quote: QuotePartialFillResult;
   }> {
     const { isAskSide, amount, tickId } = params;
+    const minimumOutputAmount = params.minimumOutputAmount ?? new BN(0);
+    const feeLimit = params.feeLimit ?? {
+      maxTransferFeeInputMintBps: null,
+      maxTransferFeeOutputMintBps: null,
+      maxTradingFeeNumerator: null,
+    };
     assertU64(amount, "amount");
     if (amount.isZero()) {
       throw PoolError.amountIsZero();
     }
     assertTickIdLimit(tickId);
-    const pool = await this.state.fetchPool(params.pool);
-    if (!isUsableTickId(tickId, pool.tickSpacing)) {
-      throw PoolError.invalidParameters("tickId must be a usable tick id");
-    }
-    const [inputMint, outputMint] = isAskSide
-      ? [pool.tokenXMint, pool.tokenYMint]
-      : [pool.tokenYMint, pool.tokenXMint];
-    const [inputFlag, outputFlag] = isAskSide
-      ? [pool.tokenXFlag, pool.tokenYFlag]
-      : [pool.tokenYFlag, pool.tokenXFlag];
-    const [quoted, transferFeeMint, { epoch }, tokens] = await Promise.all([
-      this.pool.quotePartialFill({
-        pool: params.pool,
-        inputAmount: amount,
-        swapForY: isAskSide,
-        tickIdLimit: tickId,
-        swapper: params.owner,
-        maxTickArrays: params.maxTickArrays,
-      }),
-      readTransferFeeMint(this.connection, inputMint, this.commitment),
-      readClock(this.connection, this.commitment),
-      this.prepareTokenAccounts({
-        payer: params.payer,
-        owner: params.owner,
-        tokens: [
-          {
-            mint: inputMint,
-            tokenProgram: getTokenProgram(inputFlag),
-            wrapAmount: amount,
-          },
-          { mint: outputMint, tokenProgram: getTokenProgram(outputFlag) },
-        ],
-      }),
-    ]);
+    assertU64(minimumOutputAmount, "minimumOutputAmount");
+    assertFeeLimit(feeLimit);
+    const [quoted, { transferFeeMint, epoch, swap, order }] = await Promise.all(
+      [
+        this.pool.quotePartialFill({
+          pool: params.pool,
+          inputAmount: amount,
+          swapForY: isAskSide,
+          tickIdLimit: tickId,
+          swapper: params.owner,
+          maxTickArrays: params.maxTickArrays,
+        }),
+        this.crossedOrderAccounts(params),
+      ],
+    );
     const { quote } = quoted;
-    const [userTokenIn, userTokenOut] = tokens.accounts;
 
     // The unit past the quoted fill is what moves the price over a last
     // stretch without liquidity. The order takes the rest of `amount`.
@@ -351,60 +298,191 @@ export class LimitOrderService extends DlmmProProgram {
       }
     }
 
-    const swap = await this.pool.swapPartialFill({
-      pool: params.pool,
-      tokenXMint: pool.tokenXMint,
-      tokenYMint: pool.tokenYMint,
-      userTokenIn,
-      userTokenOut,
-      user: params.owner,
-      swapForY: isAskSide,
-      tickArrays: quoted.tickArrays,
-      tickArrayBitmapExtension: quoted.tickArrayBitmapExtension,
-      parameters: {
-        inputAmount: swapAmount,
-        minimumOutputAmount: params.minimumOutputAmount ?? new BN(0),
-        tickIdLimit: tickId,
-        feeLimit: params.feeLimit ?? {
-          maxTransferFeeInputMintBps: null,
-          maxTransferFeeOutputMintBps: null,
-          maxTradingFeeNumerator: null,
+    const swapIx = await this.program.methods
+      .swapPartialFill(
+        {
+          inputAmount: swapAmount,
+          minimumOutputAmount,
+          tickIdLimit: tickId,
+          feeLimit,
         },
-      },
-    });
-    const order = orderAmount.isZero()
+        swap.remainingAccountsInfo,
+      )
+      .accountsPartial({
+        ...swap.accounts,
+        tickArrayBitmapExtension: quoted.tickArrayBitmapExtension,
+      })
+      .remainingAccounts([
+        ...swap.remainingAccounts,
+        ...tickArrayMetas(quoted.tickArrays),
+      ])
+      .instruction();
+    const orderIx = orderAmount.isZero()
       ? null
-      : await this.openLimitOrder({
-          pool: params.pool,
-          nftMint: params.nftMint,
-          owner: params.owner,
-          payer: params.payer,
-          tokenMint: inputMint,
-          userToken: userTokenIn,
-          parameters: {
-            isAskSide,
-            maxAmount: amount.sub(swapAmount),
-            relativeTick: null,
-            ticks: [{ id: tickId, amount: orderAmount }],
-          },
-        });
+      : await this.program.methods
+          .openLimitOrder(
+            {
+              isAskSide,
+              maxAmount: amount.sub(swapAmount),
+              relativeTick: null,
+              ticks: [{ id: tickId, amount: orderAmount }],
+            },
+            order.remainingAccountsInfo,
+          )
+          .accountsPartial(order.accounts)
+          .remainingAccounts(order.remainingAccounts)
+          .instruction();
 
-    // One preparation of the token accounts serves both instructions, in
-    // place of each builder's own.
-    const programInstructions = (built: Transaction) =>
-      built.instructions.filter((ix) => ix.programId.equals(this.programId));
     const tx = new Transaction().add(
-      ...tokens.preInstructions,
-      ...programInstructions(swap.tx),
-      ...(order ? programInstructions(order.tx) : []),
-      ...tokens.postInstructions,
+      ...swap.preInstructions,
+      swapIx,
+      ...(orderIx ? [orderIx] : []),
+      ...swap.postInstructions,
     );
     tx.feePayer = params.payer;
     return {
       tx,
-      limitOrder: order?.limitOrder ?? null,
-      nftAccount: order?.nftAccount ?? null,
+      limitOrder: orderIx ? order.limitOrder : null,
+      nftAccount: orderIx ? order.nftAccount : null,
       quote,
+    };
+  }
+
+  private async crossedOrderAccounts(params: {
+    pool: PublicKey;
+    nftMint: PublicKey;
+    owner: PublicKey;
+    payer: PublicKey;
+    isAskSide: boolean;
+    amount: BN;
+    tickId: number;
+  }) {
+    const { isAskSide } = params;
+    const pool = await this.state.fetchPool(params.pool);
+    if (!isUsableTickId(params.tickId, pool.tickSpacing)) {
+      throw PoolError.invalidParameters("tickId must be a usable tick id");
+    }
+    const tokenMint = isAskSide ? pool.tokenXMint : pool.tokenYMint;
+    const tokenProgram = getTokenProgram(
+      isAskSide ? pool.tokenXFlag : pool.tokenYFlag,
+    );
+    const [userToken] = this.resolveTokenAccounts(params.owner, [
+      { mint: tokenMint, tokenProgram },
+    ]);
+    const [transferFeeMint, { epoch }, swap, order] = await Promise.all([
+      readTransferFeeMint(this.connection, tokenMint, this.commitment),
+      readClock(this.connection, this.commitment),
+      // The swap's token accounts serve the order too, so the SOL it wraps
+      // covers the whole amount.
+      this.swapAccounts(
+        {
+          pool: params.pool,
+          tokenXMint: pool.tokenXMint,
+          tokenYMint: pool.tokenYMint,
+          user: params.owner,
+          payer: params.payer,
+          swapForY: isAskSide,
+          wrapAmount: params.amount,
+        },
+        pool,
+      ),
+      this.limitOrderAccounts(
+        {
+          pool: params.pool,
+          nftMint: params.nftMint,
+          owner: params.owner,
+          payer: params.payer,
+          tokenMint,
+          userToken,
+          tokenProgram,
+          isAskSide,
+          tickArrayIndexes: [tickIndexFromId(params.tickId, pool.tickSpacing)],
+        },
+        pool,
+      ),
+    ]);
+    return { transferFeeMint, epoch, swap, order };
+  }
+
+  /** Transfer hook and accounts of an `openLimitOrder` instruction on a pool already read. */
+  private async limitOrderAccounts(
+    params: {
+      pool: PublicKey;
+      nftMint: PublicKey;
+      owner: PublicKey;
+      payer: PublicKey;
+      tokenMint: PublicKey;
+      userToken: PublicKey;
+      tokenProgram: PublicKey;
+      isAskSide: boolean;
+      tickArrayIndexes: number[];
+      tickArrays?: PublicKey[];
+      tickArrayBitmapExtension?: PublicKey | null;
+      referral?: PublicKey | null;
+      nftAccount?: PublicKey;
+      transferHook?: AccountMeta[];
+    },
+    pool: Pool,
+  ) {
+    const reserve = deriveReserve(
+      params.tokenMint,
+      params.pool,
+      this.programId,
+    );
+    const hooks = await resolveInstructionHooks(
+      this.connection,
+      this.commitment,
+      {
+        [params.isAskSide ? "transferHookX" : "transferHookY"]: {
+          metas: params.transferHook,
+          leg: {
+            mint: params.tokenMint,
+            source: params.userToken,
+            destination: reserve,
+            authority: params.owner,
+          },
+        },
+      },
+    );
+    const tickArrays =
+      params.tickArrays ??
+      params.tickArrayIndexes.map((index) =>
+        deriveTickArray(params.pool, index, this.programId),
+      );
+    const tickArrayBitmapExtension =
+      params.tickArrayBitmapExtension !== undefined
+        ? params.tickArrayBitmapExtension
+        : bitmapExtensionForTickArrays(
+            params.pool,
+            pool.isBitmapExtensionInitialized,
+            params.tickArrayIndexes,
+            this.programId,
+          );
+    const limitOrder = deriveLimitOrder(params.nftMint, this.programId);
+    const nftAccount =
+      params.nftAccount ?? findNftAccount(params.nftMint, params.owner);
+    return {
+      limitOrder,
+      nftAccount,
+      remainingAccountsInfo: hooks.remainingAccountsInfo,
+      remainingAccounts: [
+        ...hooks.remainingAccounts,
+        ...tickArrayMetas(tickArrays),
+      ],
+      accounts: {
+        pool: params.pool,
+        nftMint: params.nftMint,
+        nftAccount,
+        tickArrayBitmapExtension,
+        reserve,
+        tokenMint: params.tokenMint,
+        limitOrder,
+        userToken: params.userToken,
+        referral: params.referral ?? null,
+        payer: params.payer,
+        owner: params.owner,
+        tokenProgram: params.tokenProgram,
+      },
     };
   }
 

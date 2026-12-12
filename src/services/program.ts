@@ -14,11 +14,14 @@ import type {
 import type BN from "bn.js";
 import type { DlmmProClientContext } from "../dlmm_pro";
 import {
+  deriveOracle,
   derivePoolAuthority,
   derivePosition,
   deriveReserve,
+  getTokenProgram,
   isNativeSol,
   readTokenAccountMint,
+  resolveInstructionHooks,
   resolveTokenProgram,
   tickArrayRemainingAccounts,
   unwrapSOLInstruction,
@@ -26,7 +29,7 @@ import {
   type TransferHookLeg,
 } from "../helpers";
 import type { DlmmPro } from "../idl/dlmm-pro/dlmm_pro";
-import type { TickRange } from "../types";
+import type { Pool, TickRange } from "../types";
 import type { StateService } from "./state";
 
 export class DlmmProProgram {
@@ -175,6 +178,117 @@ export class DlmmProProgram {
         source: deriveReserve(mint, pool, this.programId),
         destination: referral,
         authority: derivePoolAuthority(this.programId),
+      },
+    };
+  }
+
+  /**
+   * Token accounts, transfer hooks and accounts of a swap on a pool already
+   * read, without the tick arrays and their bitmap extension.
+   */
+  protected async swapAccounts(
+    params: {
+      pool: PublicKey;
+      tokenXMint: PublicKey;
+      tokenYMint: PublicKey;
+      user: PublicKey;
+      /** Pays for a missing associated token account; defaults to the user. */
+      payer?: PublicKey;
+      swapForY: boolean;
+      /** Native SOL the input account is topped up to. */
+      wrapAmount: BN;
+      userTokenIn?: PublicKey;
+      userTokenOut?: PublicKey;
+      tokenXProgram?: PublicKey;
+      tokenYProgram?: PublicKey;
+      referral?: PublicKey | null;
+      transferHookX?: AccountMeta[];
+      transferHookY?: AccountMeta[];
+      /** From `referralHook`. */
+      referralHook?: { metas?: AccountMeta[]; leg?: TransferHookLeg };
+    },
+    pool: Pool,
+  ) {
+    const poolAuthority = derivePoolAuthority(this.programId);
+    const reserveX = deriveReserve(
+      params.tokenXMint,
+      params.pool,
+      this.programId,
+    );
+    const reserveY = deriveReserve(
+      params.tokenYMint,
+      params.pool,
+      this.programId,
+    );
+    const xIsInput = params.swapForY;
+    const tokenXProgram =
+      params.tokenXProgram ?? getTokenProgram(pool.tokenXFlag);
+    const tokenYProgram =
+      params.tokenYProgram ?? getTokenProgram(pool.tokenYFlag);
+    const tokens = [
+      {
+        mint: xIsInput ? params.tokenXMint : params.tokenYMint,
+        tokenProgram: xIsInput ? tokenXProgram : tokenYProgram,
+        account: params.userTokenIn,
+        wrapAmount: params.wrapAmount,
+      },
+      {
+        mint: xIsInput ? params.tokenYMint : params.tokenXMint,
+        tokenProgram: xIsInput ? tokenYProgram : tokenXProgram,
+        account: params.userTokenOut,
+      },
+    ];
+    const [userTokenIn, userTokenOut] = this.resolveTokenAccounts(
+      params.user,
+      tokens,
+    );
+    const [{ preInstructions, postInstructions }, hooks] = await Promise.all([
+      this.prepareTokenAccounts({
+        payer: params.payer ?? params.user,
+        owner: params.user,
+        tokens,
+      }),
+      resolveInstructionHooks(this.connection, this.commitment, {
+        transferHookX: {
+          metas: params.transferHookX,
+          leg: {
+            mint: params.tokenXMint,
+            source: xIsInput ? userTokenIn : reserveX,
+            destination: xIsInput ? reserveX : userTokenOut,
+            authority: xIsInput ? params.user : poolAuthority,
+          },
+        },
+        transferHookY: {
+          metas: params.transferHookY,
+          leg: {
+            mint: params.tokenYMint,
+            source: xIsInput ? reserveY : userTokenIn,
+            destination: xIsInput ? userTokenOut : reserveY,
+            authority: xIsInput ? poolAuthority : params.user,
+          },
+        },
+        transferHookReferral: params.referralHook ?? {},
+      }),
+    ]);
+
+    return {
+      preInstructions,
+      postInstructions,
+      remainingAccountsInfo: hooks.remainingAccountsInfo,
+      remainingAccounts: hooks.remainingAccounts,
+      accounts: {
+        pool: params.pool,
+        reserveX,
+        reserveY,
+        userTokenIn,
+        userTokenOut,
+        referral: params.referral ?? null,
+        tokenXMint: params.tokenXMint,
+        tokenYMint: params.tokenYMint,
+        oracle: deriveOracle(params.pool, this.programId),
+        user: params.user,
+        tokenXProgram,
+        tokenYProgram,
       },
     };
   }
