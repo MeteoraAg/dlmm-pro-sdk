@@ -45,20 +45,20 @@ function sortMints(a: Address, b: Address): [Address, Address] {
   return index !== -1 && bytesA[index] > bytesB[index] ? [a, b] : [b, a];
 }
 
-export function derivePoolAuthority(
+export async function derivePoolAuthority(
   programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
 ): Promise<Address> {
   return derive(programAddress, [POOL_AUTHORITY_PREFIX]);
 }
 
 /** The PDA Anchor signs the program's events with. */
-export function deriveEventAuthority(
+export async function deriveEventAuthority(
   programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
 ): Promise<Address> {
   return derive(programAddress, [EVENT_AUTHORITY_PREFIX]);
 }
 
-export function deriveOperator(
+export async function deriveOperator(
   whitelistedAddress: Address,
   programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
 ): Promise<Address> {
@@ -68,7 +68,7 @@ export function deriveOperator(
   ]);
 }
 
-export function deriveStaticConfig(
+export async function deriveStaticConfig(
   index: bigint | number,
   programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
 ): Promise<Address> {
@@ -78,7 +78,7 @@ export function deriveStaticConfig(
   ]);
 }
 
-export function deriveDynamicConfig(
+export async function deriveDynamicConfig(
   poolCreatorAuthority: Address,
   index: bigint | number,
   programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
@@ -90,7 +90,7 @@ export function deriveDynamicConfig(
   ]);
 }
 
-export function deriveTokenBadge(
+export async function deriveTokenBadge(
   tokenMint: Address,
   programAddress: Address = ACCESS_REGISTRY_PROGRAM_ADDRESS,
 ): Promise<Address> {
@@ -100,7 +100,7 @@ export function deriveTokenBadge(
   ]);
 }
 
-export function derivePool(
+export async function derivePool(
   config: Address,
   tokenXMint: Address,
   tokenYMint: Address,
@@ -115,7 +115,7 @@ export function derivePool(
   ]);
 }
 
-export function deriveLaunchPool(
+export async function deriveLaunchPool(
   tokenXMint: Address,
   tokenYMint: Address,
   programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
@@ -128,14 +128,14 @@ export function deriveLaunchPool(
   ]);
 }
 
-export function deriveOracle(
+export async function deriveOracle(
   pool: Address,
   programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
 ): Promise<Address> {
   return derive(programAddress, [ORACLE_PREFIX, addressEncoder.encode(pool)]);
 }
 
-export function deriveReserve(
+export async function deriveReserve(
   mint: Address,
   pool: Address,
   programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
@@ -147,7 +147,7 @@ export function deriveReserve(
   ]);
 }
 
-export function deriveTickArrayBitmapExtension(
+export async function deriveTickArrayBitmapExtension(
   pool: Address,
   programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
 ): Promise<Address> {
@@ -172,7 +172,7 @@ export async function deriveTickArray(
   ]);
 }
 
-export function derivePosition(
+export async function derivePosition(
   nftMint: Address,
   programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
 ): Promise<Address> {
@@ -182,7 +182,7 @@ export function derivePosition(
   ]);
 }
 
-export function deriveLimitOrder(
+export async function deriveLimitOrder(
   nftMint: Address,
   programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
 ): Promise<Address> {
