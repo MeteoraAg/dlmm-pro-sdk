@@ -19,6 +19,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## @meteora-ag/dlmm-pro-sdk [0.3.0]
+
+### Added
+
+- Added a client generated from the IDL with Codama, exported next to the services. For each instruction of the program it has a builder and a parser (`get<Name>Instruction`, `parse<Name>Instruction`), for each account a codec and `fetch` functions, and for each event a decoder, with the error codes, `getDlmmProErrorMessage`, `isDlmmProError` and `identifyDlmmProInstruction`. It covers the instructions the services do not wrap.
+- Added `poolCreatorAuthority` to `initializePoolWithStaticConfig`, the signer of the authority a static config names. Without it the builder still marks that account as a signer, for a signature added later.
+- Added the constants `DEFAULT_ADDRESS` and `NATIVE_MINT`, the function `deriveEventAuthority` and the type `DlmmProRpc`.
+
+### Changed
+
+- The SDK is built on `@solana/kit`, which is a peer dependency. Every function that took or returned a type of `@solana/web3.js`, `@coral-xyz/anchor` or `bn.js` has a new signature, so this release is breaking for all callers.
+- `new DlmmProClient(rpc, programAddress?)` takes a Kit RPC in place of a `Connection` and a commitment. Reads use the default commitment of the RPC.
+- The builders return `{ instructions }`, the Kit instructions of one transaction, in place of `{ tx }`. The caller sets the fee payer and the lifetime, signs and sends.
+- A builder parameter whose account signs is a `TransactionSigner`, which the builder attaches to its instructions. Every other key is an `Address`.
+- Keys are an `Address` in place of a `PublicKey`, 64-bit and wider integers are a `bigint` in place of a `BN`, and byte arrays are a `Uint8Array` in place of a `Buffer` or a `number[]`.
+- The account and parameter types are the generated ones, under the same names.
+- The `derive*` functions are async and take `programAddress` in place of `programId`.
+- The quote functions take a mint as the `Account<Mint>` of `@solana-program/token-2022`, in place of the `Mint` of `@solana/spl-token`.
+- Renamed `DLMM_PRO_PROGRAM_ID` to `DLMM_PRO_PROGRAM_ADDRESS` and `ACCESS_REGISTRY_PROGRAM_ID` to `ACCESS_REGISTRY_PROGRAM_ADDRESS`.
+
+### Removed
+
+- Removed `createDlmmProProgram` and `createAccessRegistryProgram`, and the `program`, `connection` and `commitment` properties of the client. The client has `rpc` and `programAddress`.
+- Removed the dependencies `@solana/web3.js`, `@coral-xyz/anchor`, `@coral-xyz/borsh`, `@solana/spl-token` and `bn.js`.
+
 ## commons [0.2.0] - [PR #30](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/30)
 
 ### Added
