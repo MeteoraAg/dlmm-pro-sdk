@@ -1,4 +1,5 @@
 import {
+  addSignersToInstruction,
   upgradeRoleToSigner,
   type AccountMeta,
   type Address,
@@ -155,6 +156,8 @@ export type InitializePoolWithStaticConfigParams = {
   tokenYMint: Address;
   creator: Address;
   payer: TransactionSigner;
+  /** The authority the config names, when it names one. */
+  poolCreatorAuthority?: TransactionSigner;
   initialSqrtPrice: bigint;
   tokenXProgram?: Address;
   tokenYProgram?: Address;
@@ -195,15 +198,21 @@ export type InitializeLaunchPoolParams = {
   tickArrayBitmapExtension?: Address | null;
 };
 
-function withSigner(instruction: Instruction, signer: Address): Instruction {
-  return {
+/** Marks `address` as a signer of `instruction` and attaches `signer` when it is that address's. */
+function withSigner(
+  instruction: Instruction,
+  address: Address,
+  signer?: TransactionSigner,
+): Instruction {
+  const marked = {
     ...instruction,
     accounts: instruction.accounts?.map((account) =>
-      account.address === signer
+      account.address === address
         ? { ...account, role: upgradeRoleToSigner(account.role) }
         : account,
     ),
   };
+  return signer ? addSignersToInstruction([signer], marked) : marked;
 }
 
 export class PoolService extends DlmmProProgram {
@@ -245,8 +254,8 @@ export class PoolService extends DlmmProProgram {
 
   /**
    * A non-default authority stored in the config must co-sign the
-   * transaction. Its account is marked as a signer without one attached, so
-   * add the authority's signer to the transaction message before signing.
+   * transaction: pass its signer as `poolCreatorAuthority`. Without it the
+   * account is still marked as a signer, for a signature added later.
    */
   async initializePoolWithStaticConfig(
     params: InitializePoolWithStaticConfigParams,
@@ -302,7 +311,11 @@ export class PoolService extends DlmmProProgram {
       instructions: [
         poolCreatorAuthority === DEFAULT_ADDRESS
           ? instruction
-          : withSigner(instruction, poolCreatorAuthority),
+          : withSigner(
+              instruction,
+              poolCreatorAuthority,
+              params.poolCreatorAuthority,
+            ),
       ],
       ...accounts,
     };

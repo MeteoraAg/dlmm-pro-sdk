@@ -1,3 +1,4 @@
+import { AccountRole } from "@solana/kit";
 import { NATIVE_MINT } from "@solana/spl-token";
 import { Keypair, type PublicKey } from "@solana/web3.js";
 import BN from "bn.js";
@@ -345,6 +346,22 @@ describe("pool instruction parity", () => {
         }
       }
     }
+    const built = await kit.pool.initializePoolWithStaticConfig({
+      config: toAddress(configs[1]),
+      tokenXMint: toAddress(market.tokenXMint),
+      tokenYMint: toAddress(market.tokenYMint),
+      creator: toAddress(market.creator.publicKey),
+      payer: toSigner(market.payer.publicKey),
+      poolCreatorAuthority: toSigner(authority),
+      initialSqrtPrice: BigInt(SQRT_PRICE_ONE.toString()),
+    });
+    const attached = built.instructions[0].accounts?.find(
+      (account) => account.address === toAddress(authority),
+    );
+    expect(attached).toMatchObject({
+      role: AccountRole.READONLY_SIGNER,
+      signer: { address: toAddress(authority) },
+    });
     expect(takeResolved()).toBe(4);
   });
 
