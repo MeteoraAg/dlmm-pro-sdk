@@ -21,6 +21,12 @@ type JsonRpcResponse = {
   error?: { code: number; message: string };
 };
 
+/** An account read `createSvmRpc` served, with the addresses it asked for. */
+export type AccountRequest = {
+  method: "getAccountInfo" | "getMultipleAccounts";
+  addresses: Address[];
+};
+
 const METHOD_NOT_FOUND = -32601;
 
 // Kit requests base64 for every account read the SDK makes.
@@ -39,7 +45,11 @@ function encodeAccount(svm: LiteSVM, address: Address) {
   };
 }
 
-function respond(svm: LiteSVM, request: JsonRpcRequest): JsonRpcResponse {
+function respond(
+  svm: LiteSVM,
+  request: JsonRpcRequest,
+  requests?: AccountRequest[],
+): JsonRpcResponse {
   const { id, method } = request;
   const params = request.params ?? [];
   const context = { slot: Number(svm.getClock().slot) };
@@ -50,15 +60,19 @@ function respond(svm: LiteSVM, request: JsonRpcRequest): JsonRpcResponse {
   });
 
   switch (method) {
-    case "getAccountInfo":
-      return ok({ context, value: encodeAccount(svm, params[0] as Address) });
-    case "getMultipleAccounts":
+    case "getAccountInfo": {
+      const address = params[0] as Address;
+      requests?.push({ method, addresses: [address] });
+      return ok({ context, value: encodeAccount(svm, address) });
+    }
+    case "getMultipleAccounts": {
+      const addresses = params[0] as Address[];
+      requests?.push({ method, addresses });
       return ok({
         context,
-        value: (params[0] as Address[]).map((address) =>
-          encodeAccount(svm, address),
-        ),
+        value: addresses.map((address) => encodeAccount(svm, address)),
       });
+    }
     default:
       return {
         jsonrpc: "2.0",
@@ -73,11 +87,15 @@ function respond(svm: LiteSVM, request: JsonRpcRequest): JsonRpcResponse {
 
 /**
  * A Kit RPC whose JSON-RPC transport is served from LiteSVM state, so the SDK
- * reads the local bank instead of a live RPC node.
+ * reads the local bank instead of a live RPC node. Each account read is
+ * appended to `requests` when one is passed.
  */
-export function createSvmRpc(svm: LiteSVM): Rpc<SolanaRpcApi> {
+export function createSvmRpc(
+  svm: LiteSVM,
+  requests?: AccountRequest[],
+): Rpc<SolanaRpcApi> {
   return createSolanaRpcFromTransport(
     async <TResponse>({ payload }: { payload: unknown }) =>
-      respond(svm, payload as JsonRpcRequest) as TResponse,
+      respond(svm, payload as JsonRpcRequest, requests) as TResponse,
   );
 }
