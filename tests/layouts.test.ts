@@ -1,7 +1,5 @@
-import { Connection } from "@solana/web3.js";
 import { describe, expect, it } from "vitest";
 import {
-  createDlmmProProgram,
   decodeLimitOrderDataFromData,
   decodeObservationsFromData,
   decodePoolExtensionsFromData,
@@ -9,6 +7,15 @@ import {
   decodeTicksFromData,
   derivePoolAuthority,
   DlmmProIDL,
+  getDynamicConfigSize,
+  getLimitOrderSize,
+  getOperatorSize,
+  getOracleSize,
+  getPoolSize,
+  getPositionArraySize,
+  getStaticConfigSize,
+  getTickArrayBitmapExtensionSize,
+  getTickArraySize,
 } from "../src";
 import {
   LIMIT_ORDER_DATA_LAYOUT,
@@ -25,30 +32,31 @@ const POSITION_ARRAY_HEADER_SIZE = 8 + 136;
 const LIMIT_ORDER_HEADER_SIZE = 8 + 136;
 const ORACLE_HEADER_SIZE = 8 + 48;
 
-function accountData(name: string, headerSize: number, body: number): Buffer {
+function accountData(
+  name: string,
+  headerSize: number,
+  body: number,
+): Uint8Array {
   const account = DlmmProIDL.accounts.find((a) => a.name === name);
   if (!account) {
     throw new Error(`IDL account not found: ${name}`);
   }
-  const data = Buffer.alloc(headerSize + body, 0);
+  const data = new Uint8Array(headerSize + body);
   data.set(account.discriminator, 0);
   return data;
 }
 
 describe("layout spans", () => {
-  it("matches the program account sizes", () => {
-    const program = createDlmmProProgram(
-      new Connection("http://127.0.0.1:8899", "confirmed"),
-    );
-    expect(program.account.pool.size).toBe(8 + 640);
-    expect(program.account.positionArray.size).toBe(POSITION_ARRAY_HEADER_SIZE);
-    expect(program.account.limitOrder.size).toBe(LIMIT_ORDER_HEADER_SIZE);
-    expect(program.account.tickArray.size).toBe(TICK_ARRAY_HEADER_SIZE);
-    expect(program.account.oracle.size).toBe(ORACLE_HEADER_SIZE);
-    expect(program.account.operator.size).toBe(8 + 48);
-    expect(program.account.staticConfig.size).toBe(8 + 120);
-    expect(program.account.dynamicConfig.size).toBe(8 + 80);
-    expect(program.account.tickArrayBitmapExtension.size).toBe(8 + 800);
+  it("matches the program account sizes", async () => {
+    expect(getPoolSize()).toBe(8 + 640);
+    expect(getPositionArraySize()).toBe(POSITION_ARRAY_HEADER_SIZE);
+    expect(getLimitOrderSize()).toBe(LIMIT_ORDER_HEADER_SIZE);
+    expect(getTickArraySize()).toBe(TICK_ARRAY_HEADER_SIZE);
+    expect(getOracleSize()).toBe(ORACLE_HEADER_SIZE);
+    expect(getOperatorSize()).toBe(8 + 48);
+    expect(getStaticConfigSize()).toBe(8 + 120);
+    expect(getDynamicConfigSize()).toBe(8 + 80);
+    expect(getTickArrayBitmapExtensionSize()).toBe(8 + 800);
 
     const swap = DlmmProIDL.instructions.find(
       (instruction) => instruction.name === "swap",
@@ -56,17 +64,17 @@ describe("layout spans", () => {
     const authority = swap?.accounts.find(
       (account) => account.name === "pool_authority",
     ) as { address?: string } | undefined;
-    expect(authority?.address).toBe(derivePoolAuthority().toBase58());
+    expect(authority?.address).toBe(await derivePoolAuthority());
   });
 
   it("matches the program INIT_SPACE values", () => {
-    expect(TICK_LAYOUT.span).toBe(160);
-    expect(TICK_WITH_REWARD_LAYOUT.span).toBe(192);
-    expect(POSITION_LAYOUT.span).toBe(128);
-    expect(POSITION_WITH_REWARD_LAYOUT.span).toBe(192);
-    expect(POOL_REWARD_INFO_LAYOUT.span).toBe(176);
-    expect(LIMIT_ORDER_DATA_LAYOUT.span).toBe(24);
-    expect(OBSERVATION_LAYOUT.span).toBe(16);
+    expect(TICK_LAYOUT.fixedSize).toBe(160);
+    expect(TICK_WITH_REWARD_LAYOUT.fixedSize).toBe(192);
+    expect(POSITION_LAYOUT.fixedSize).toBe(128);
+    expect(POSITION_WITH_REWARD_LAYOUT.fixedSize).toBe(192);
+    expect(POOL_REWARD_INFO_LAYOUT.fixedSize).toBe(176);
+    expect(LIMIT_ORDER_DATA_LAYOUT.fixedSize).toBe(24);
+    expect(OBSERVATION_LAYOUT.fixedSize).toBe(16);
   });
 });
 

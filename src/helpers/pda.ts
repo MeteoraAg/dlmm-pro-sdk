@@ -1,9 +1,13 @@
-import { PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
 import {
-  ACCESS_REGISTRY_PROGRAM_ID,
-  DLMM_PRO_PROGRAM_ID,
+  getAddressEncoder,
+  getProgramDerivedAddress,
+  type Address,
+  type ReadonlyUint8Array,
+} from "@solana/kit";
+import {
+  ACCESS_REGISTRY_PROGRAM_ADDRESS,
   DYNAMIC_CONFIG_PREFIX,
+  EVENT_AUTHORITY_PREFIX,
   LAUNCH_POOL_PREFIX,
   LIMIT_ORDER_PREFIX,
   NUM_REWARDS,
@@ -20,155 +24,172 @@ import {
   TOKEN_BADGE_PREFIX,
 } from "../constants";
 import { PoolError } from "../errors";
+import { DLMM_PRO_PROGRAM_ADDRESS } from "../generated";
 import { encodePodU64 } from "./pod";
 import { assertI32, isIntegerIn } from "./validation";
 
-function sortMints(a: PublicKey, b: PublicKey): [PublicKey, PublicKey] {
-  return a.toBuffer().compare(b.toBuffer()) > 0 ? [a, b] : [b, a];
+const addressEncoder = getAddressEncoder();
+
+async function derive(
+  programAddress: Address,
+  seeds: (ReadonlyUint8Array | string)[],
+): Promise<Address> {
+  const [address] = await getProgramDerivedAddress({ programAddress, seeds });
+  return address;
 }
 
-export function derivePoolAuthority(
-  programId: PublicKey = DLMM_PRO_PROGRAM_ID,
-): PublicKey {
-  return PublicKey.findProgramAddressSync(
-    [Buffer.from(POOL_AUTHORITY_PREFIX)],
-    programId,
-  )[0];
+function sortMints(a: Address, b: Address): [Address, Address] {
+  const bytesA = addressEncoder.encode(a);
+  const bytesB = addressEncoder.encode(b);
+  const index = bytesA.findIndex((byte, i) => byte !== bytesB[i]);
+  return index !== -1 && bytesA[index] > bytesB[index] ? [a, b] : [b, a];
 }
 
-export function deriveOperator(
-  whitelistedAddress: PublicKey,
-  programId: PublicKey = DLMM_PRO_PROGRAM_ID,
-): PublicKey {
-  return PublicKey.findProgramAddressSync(
-    [Buffer.from(OPERATOR_PREFIX), whitelistedAddress.toBuffer()],
-    programId,
-  )[0];
+export async function derivePoolAuthority(
+  programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
+): Promise<Address> {
+  return derive(programAddress, [POOL_AUTHORITY_PREFIX]);
 }
 
-export function deriveStaticConfig(
-  index: BN | number,
-  programId: PublicKey = DLMM_PRO_PROGRAM_ID,
-): PublicKey {
-  return PublicKey.findProgramAddressSync(
-    [Buffer.from(STATIC_CONFIG_PREFIX), encodePodU64(index, "index")],
-    programId,
-  )[0];
+/** The PDA Anchor signs the program's events with. */
+export async function deriveEventAuthority(
+  programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
+): Promise<Address> {
+  return derive(programAddress, [EVENT_AUTHORITY_PREFIX]);
 }
 
-export function deriveDynamicConfig(
-  poolCreatorAuthority: PublicKey,
-  index: BN | number,
-  programId: PublicKey = DLMM_PRO_PROGRAM_ID,
-): PublicKey {
-  return PublicKey.findProgramAddressSync(
-    [
-      Buffer.from(DYNAMIC_CONFIG_PREFIX),
-      poolCreatorAuthority.toBuffer(),
-      encodePodU64(index, "index"),
-    ],
-    programId,
-  )[0];
+export async function deriveOperator(
+  whitelistedAddress: Address,
+  programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
+): Promise<Address> {
+  return derive(programAddress, [
+    OPERATOR_PREFIX,
+    addressEncoder.encode(whitelistedAddress),
+  ]);
 }
 
-export function deriveTokenBadge(
-  tokenMint: PublicKey,
-  programId: PublicKey = ACCESS_REGISTRY_PROGRAM_ID,
-): PublicKey {
-  return PublicKey.findProgramAddressSync(
-    [Buffer.from(TOKEN_BADGE_PREFIX), tokenMint.toBuffer()],
-    programId,
-  )[0];
+export async function deriveStaticConfig(
+  index: bigint | number,
+  programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
+): Promise<Address> {
+  return derive(programAddress, [
+    STATIC_CONFIG_PREFIX,
+    encodePodU64(index, "index"),
+  ]);
 }
 
-export function derivePool(
-  config: PublicKey,
-  tokenXMint: PublicKey,
-  tokenYMint: PublicKey,
-  programId: PublicKey = DLMM_PRO_PROGRAM_ID,
-): PublicKey {
+export async function deriveDynamicConfig(
+  poolCreatorAuthority: Address,
+  index: bigint | number,
+  programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
+): Promise<Address> {
+  return derive(programAddress, [
+    DYNAMIC_CONFIG_PREFIX,
+    addressEncoder.encode(poolCreatorAuthority),
+    encodePodU64(index, "index"),
+  ]);
+}
+
+export async function deriveTokenBadge(
+  tokenMint: Address,
+  programAddress: Address = ACCESS_REGISTRY_PROGRAM_ADDRESS,
+): Promise<Address> {
+  return derive(programAddress, [
+    TOKEN_BADGE_PREFIX,
+    addressEncoder.encode(tokenMint),
+  ]);
+}
+
+export async function derivePool(
+  config: Address,
+  tokenXMint: Address,
+  tokenYMint: Address,
+  programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
+): Promise<Address> {
   const [hi, lo] = sortMints(tokenXMint, tokenYMint);
-  return PublicKey.findProgramAddressSync(
-    [Buffer.from(POOL_PREFIX), config.toBuffer(), hi.toBuffer(), lo.toBuffer()],
-    programId,
-  )[0];
+  return derive(programAddress, [
+    POOL_PREFIX,
+    addressEncoder.encode(config),
+    addressEncoder.encode(hi),
+    addressEncoder.encode(lo),
+  ]);
 }
 
-export function deriveLaunchPool(
-  tokenXMint: PublicKey,
-  tokenYMint: PublicKey,
-  programId: PublicKey = DLMM_PRO_PROGRAM_ID,
-): PublicKey {
+export async function deriveLaunchPool(
+  tokenXMint: Address,
+  tokenYMint: Address,
+  programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
+): Promise<Address> {
   const [hi, lo] = sortMints(tokenXMint, tokenYMint);
-  return PublicKey.findProgramAddressSync(
-    [Buffer.from(LAUNCH_POOL_PREFIX), hi.toBuffer(), lo.toBuffer()],
-    programId,
-  )[0];
+  return derive(programAddress, [
+    LAUNCH_POOL_PREFIX,
+    addressEncoder.encode(hi),
+    addressEncoder.encode(lo),
+  ]);
 }
 
-export function deriveOracle(
-  pool: PublicKey,
-  programId: PublicKey = DLMM_PRO_PROGRAM_ID,
-): PublicKey {
-  return PublicKey.findProgramAddressSync(
-    [Buffer.from(ORACLE_PREFIX), pool.toBuffer()],
-    programId,
-  )[0];
+export async function deriveOracle(
+  pool: Address,
+  programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
+): Promise<Address> {
+  return derive(programAddress, [ORACLE_PREFIX, addressEncoder.encode(pool)]);
 }
 
-export function deriveReserve(
-  mint: PublicKey,
-  pool: PublicKey,
-  programId: PublicKey = DLMM_PRO_PROGRAM_ID,
-): PublicKey {
-  return PublicKey.findProgramAddressSync(
-    [Buffer.from(RESERVE_PREFIX), mint.toBuffer(), pool.toBuffer()],
-    programId,
-  )[0];
+export async function deriveReserve(
+  mint: Address,
+  pool: Address,
+  programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
+): Promise<Address> {
+  return derive(programAddress, [
+    RESERVE_PREFIX,
+    addressEncoder.encode(mint),
+    addressEncoder.encode(pool),
+  ]);
 }
 
-export function deriveTickArrayBitmapExtension(
-  pool: PublicKey,
-  programId: PublicKey = DLMM_PRO_PROGRAM_ID,
-): PublicKey {
-  return PublicKey.findProgramAddressSync(
-    [Buffer.from(TICK_ARRAY_BITMAP_EXTENSION_PREFIX), pool.toBuffer()],
-    programId,
-  )[0];
+export async function deriveTickArrayBitmapExtension(
+  pool: Address,
+  programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
+): Promise<Address> {
+  return derive(programAddress, [
+    TICK_ARRAY_BITMAP_EXTENSION_PREFIX,
+    addressEncoder.encode(pool),
+  ]);
 }
 
-export function deriveTickArray(
-  pool: PublicKey,
+export async function deriveTickArray(
+  pool: Address,
   tickArrayIndex: number,
-  programId: PublicKey = DLMM_PRO_PROGRAM_ID,
-): PublicKey {
+  programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
+): Promise<Address> {
   assertI32(tickArrayIndex, "tickArrayIndex");
-  const index = Buffer.alloc(4);
-  index.writeInt32LE(tickArrayIndex, 0);
-  return PublicKey.findProgramAddressSync(
-    [Buffer.from(TICK_ARRAY_PREFIX), pool.toBuffer(), index],
-    programId,
-  )[0];
+  const index = new Uint8Array(4);
+  new DataView(index.buffer).setInt32(0, tickArrayIndex, true);
+  return derive(programAddress, [
+    TICK_ARRAY_PREFIX,
+    addressEncoder.encode(pool),
+    index,
+  ]);
 }
 
-export function derivePosition(
-  nftMint: PublicKey,
-  programId: PublicKey = DLMM_PRO_PROGRAM_ID,
-): PublicKey {
-  return PublicKey.findProgramAddressSync(
-    [Buffer.from(POSITION_PREFIX), nftMint.toBuffer()],
-    programId,
-  )[0];
+export async function derivePosition(
+  nftMint: Address,
+  programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
+): Promise<Address> {
+  return derive(programAddress, [
+    POSITION_PREFIX,
+    addressEncoder.encode(nftMint),
+  ]);
 }
 
-export function deriveLimitOrder(
-  nftMint: PublicKey,
-  programId: PublicKey = DLMM_PRO_PROGRAM_ID,
-): PublicKey {
-  return PublicKey.findProgramAddressSync(
-    [Buffer.from(LIMIT_ORDER_PREFIX), nftMint.toBuffer()],
-    programId,
-  )[0];
+export async function deriveLimitOrder(
+  nftMint: Address,
+  programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
+): Promise<Address> {
+  return derive(programAddress, [
+    LIMIT_ORDER_PREFIX,
+    addressEncoder.encode(nftMint),
+  ]);
 }
 
 function assertRewardIndex(rewardIndex: number): void {
@@ -178,18 +199,15 @@ function assertRewardIndex(rewardIndex: number): void {
 }
 
 // `reward_index` is a u8 seed: one byte.
-export function deriveRewardVault(
-  pool: PublicKey,
+export async function deriveRewardVault(
+  pool: Address,
   rewardIndex: number,
-  programId: PublicKey = DLMM_PRO_PROGRAM_ID,
-): PublicKey {
+  programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
+): Promise<Address> {
   assertRewardIndex(rewardIndex);
-  return PublicKey.findProgramAddressSync(
-    [
-      Buffer.from(REWARD_VAULT_PREFIX),
-      pool.toBuffer(),
-      Buffer.from([rewardIndex]),
-    ],
-    programId,
-  )[0];
+  return derive(programAddress, [
+    REWARD_VAULT_PREFIX,
+    addressEncoder.encode(pool),
+    Uint8Array.of(rewardIndex),
+  ]);
 }

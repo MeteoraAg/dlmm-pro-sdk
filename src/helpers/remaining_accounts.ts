@@ -1,6 +1,6 @@
-import type { AccountMeta } from "@solana/web3.js";
+import type { AccountMeta, Instruction } from "@solana/kit";
 import { PoolError } from "../errors";
-import type { RemainingAccountsInfo } from "../types";
+import { AccountsType, type RemainingAccountsInfo } from "../generated";
 
 export type HookKey =
   | "transferHookX"
@@ -16,10 +16,10 @@ const HOOK_ORDER: readonly HookKey[] = [
 ];
 
 const HOOK_TYPES = {
-  transferHookX: { transferHookX: {} },
-  transferHookY: { transferHookY: {} },
-  transferHookReferral: { transferHookReferral: {} },
-  transferHookReward: { transferHookReward: {} },
+  transferHookX: AccountsType.TransferHookX,
+  transferHookY: AccountsType.TransferHookY,
+  transferHookReferral: AccountsType.TransferHookReferral,
+  transferHookReward: AccountsType.TransferHookReward,
 } as const;
 
 export function remainingAccountsFromHooks(
@@ -46,5 +46,16 @@ export function remainingAccountsFromHooks(
   return {
     remainingAccountsInfo: { slices },
     remainingAccounts,
+  };
+}
+
+/** The instruction with `remainingAccounts` after the accounts it names. */
+export function withRemainingAccounts(
+  instruction: Instruction,
+  remainingAccounts: readonly AccountMeta[],
+): Instruction {
+  return {
+    ...instruction,
+    accounts: [...(instruction.accounts ?? []), ...remainingAccounts],
   };
 }

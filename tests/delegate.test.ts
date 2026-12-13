@@ -1,5 +1,8 @@
-import { BN } from "@coral-xyz/anchor";
-import { Keypair, PublicKey } from "@solana/web3.js";
+import {
+  generateKeyPairSigner,
+  type Address,
+  type KeyPairSigner,
+} from "@solana/kit";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
   DlmmProClient,
@@ -16,10 +19,9 @@ import {
 import {
   accrueFees,
   approveNftDelegate,
-  big,
   createAndFundWallet,
   createFundedMarket,
-  createSvmConnection,
+  createSvmRpc,
   createToken,
   defaultStaticConfigArgs,
   getOrCreateAssociatedTokenAccount,
@@ -75,81 +77,76 @@ describe("delegate permission masks", () => {
 
 describe("NFT delegates", () => {
   const svm = initializeSVM();
-  const client = new DlmmProClient(createSvmConnection(svm));
+  const client = new DlmmProClient(createSvmRpc(svm));
 
   let market: Market;
-  let pool: PublicKey;
-  let delegate: Keypair;
+  let pool: Address;
+  let delegate: KeyPairSigner;
 
   beforeAll(async () => {
     warpToTime(svm, 1_755_000_000n);
-    market = await createFundedMarket({ svm, client });
-    delegate = createAndFundWallet(svm);
+    market = await createFundedMarket({ svm });
+    delegate = await createAndFundWallet(svm);
     pool = await initializeStaticPool(svm, client, market);
   });
 
   async function grant(
-    nftMint: PublicKey,
+    nftMint: Address,
     permissions: PositionDelegatePermission[],
   ) {
-    const { tx } = await client.position.updatePositionDelegatePermission({
-      nftMint,
-      owner: market.lpOwner.publicKey,
-      permission: positionDelegatePermissionMask(permissions),
-    });
-    sendTransaction(svm, tx, [market.lpOwner]);
+    const { instructions } =
+      await client.position.updatePositionDelegatePermission({
+        nftMint,
+        owner: market.lpOwner,
+        permission: positionDelegatePermissionMask(permissions),
+      });
+    await sendTransaction(svm, instructions, market.lpOwner);
   }
 
-  function delegateAccounts(poolAddress: PublicKey, nftMint: PublicKey) {
+  function delegateAccounts(poolAddress: Address, nftMint: Address) {
     return {
       ...lpAccounts(market, poolAddress, nftMint),
-      signer: delegate.publicKey,
+      signer: delegate,
     };
   }
 
   it("removes liquidity to the owner's token accounts", async () => {
     const opened = await openFundedPosition(svm, client, market, pool, [RANGE]);
-    approveNftDelegate(svm, {
+    await approveNftDelegate(svm, {
       nftAccount: opened.nftAccount,
       owner: market.lpOwner,
-      delegate: delegate.publicKey,
+      delegate: delegate.address,
     });
     await grant(opened.nftMint, [PositionDelegatePermission.RemoveLiquidity]);
     const [position] = await client.state.decodePositions(opened.position);
 
     const xBefore = getTokenAmount(svm, market.lpTokenX);
     const yBefore = getTokenAmount(svm, market.lpTokenY);
-    const { tx } = await client.position.removeLiquidity({
+    const { instructions } = await client.position.removeLiquidity({
       ...delegateAccounts(pool, opened.nftMint),
       tickRanges: [RANGE],
       parameters: {
-        minAmountX: new BN(0),
-        minAmountY: new BN(0),
+        minAmountX: 0n,
+        minAmountY: 0n,
         expectedLayoutVersion: null,
         bitmap: liquidityBitmap([0]),
         liquidities: [position.unlockedLiquidity],
       },
     });
-    sendTransaction(svm, tx, [delegate]);
+    await sendTransaction(svm, instructions, delegate);
 
-    expect(big(getTokenAmount(svm, market.lpTokenX))).toBeGreaterThan(
-      big(xBefore),
-    );
-    expect(big(getTokenAmount(svm, market.lpTokenY))).toBeGreaterThan(
-      big(yBefore),
-    );
-    expect(
-      (await getPositionTotalLiquidity(client, opened.nftMint)).isZero(),
-    ).toBe(true);
+    expect(getTokenAmount(svm, market.lpTokenX)).toBeGreaterThan(xBefore);
+    expect(getTokenAmount(svm, market.lpTokenY)).toBeGreaterThan(yBefore);
+    expect(await getPositionTotalLiquidity(client, opened.nftMint)).toBe(0n);
   });
 
   it("claims fees to the owner's token accounts", async () => {
     const opened = await openFundedPosition(svm, client, market, pool, [RANGE]);
     await accrueFees(svm, client, market, pool);
-    approveNftDelegate(svm, {
+    await approveNftDelegate(svm, {
       nftAccount: opened.nftAccount,
       owner: market.lpOwner,
-      delegate: delegate.publicKey,
+      delegate: delegate.address,
     });
     await grant(opened.nftMint, [PositionDelegatePermission.ClaimFee]);
 
@@ -157,36 +154,32 @@ describe("NFT delegates", () => {
       pool,
       nftMint: opened.nftMint,
     });
-    expect(big(claimable.feeX)).toBeGreaterThan(0n);
-    expect(big(claimable.feeY)).toBeGreaterThan(0n);
+    expect(claimable.feeX).toBeGreaterThan(0n);
+    expect(claimable.feeY).toBeGreaterThan(0n);
     const xBefore = getTokenAmount(svm, market.lpTokenX);
     const yBefore = getTokenAmount(svm, market.lpTokenY);
-    const { tx } = await client.position.claimFee({
+    const { instructions } = await client.position.claimFee({
       ...delegateAccounts(pool, opened.nftMint),
       bitmap: liquidityBitmap([0]),
       tickRanges: [RANGE],
     });
-    sendTransaction(svm, tx, [delegate]);
+    await sendTransaction(svm, instructions, delegate);
 
-    expect(getTokenAmount(svm, market.lpTokenX).sub(xBefore).toString()).toBe(
-      claimable.feeX.toString(),
-    );
-    expect(getTokenAmount(svm, market.lpTokenY).sub(yBefore).toString()).toBe(
-      claimable.feeY.toString(),
-    );
+    expect(getTokenAmount(svm, market.lpTokenX) - xBefore).toBe(claimable.feeX);
+    expect(getTokenAmount(svm, market.lpTokenY) - yBefore).toBe(claimable.feeY);
   });
 
   it("cancels a limit order to the owner's token accounts", async () => {
     const orderPool = await initializeStaticPool(svm, client, market);
     await seedPoolLiquidity(svm, client, market, orderPool);
     const tickId = 2;
-    const orderAmount = new BN(100_000);
-    const nftMintKp = Keypair.generate();
+    const orderAmount = 100_000n;
+    const nftMintSigner = await generateKeyPairSigner();
     const opened = await client.limitOrder.openLimitOrder({
       pool: orderPool,
-      nftMint: nftMintKp.publicKey,
-      owner: market.lpOwner.publicKey,
-      payer: market.payer.publicKey,
+      nftMint: nftMintSigner,
+      owner: market.lpOwner,
+      payer: market.payer,
       tokenMint: market.tokenXMint,
       userToken: market.lpTokenX,
       parameters: {
@@ -196,47 +189,45 @@ describe("NFT delegates", () => {
         ticks: [{ id: tickId, amount: orderAmount }],
       },
     });
-    sendTransaction(svm, opened.tx, [market.payer, market.lpOwner, nftMintKp]);
+    await sendTransaction(svm, opened.instructions, market.payer);
 
-    approveNftDelegate(svm, {
+    await approveNftDelegate(svm, {
       nftAccount: opened.nftAccount,
       owner: market.lpOwner,
-      delegate: delegate.publicKey,
+      delegate: delegate.address,
     });
-    const { tx: permissionTx } =
+    const { instructions: permissionInstructions } =
       await client.limitOrder.updateLimitOrderDelegatePermission({
-        nftMint: nftMintKp.publicKey,
-        owner: market.lpOwner.publicKey,
+        nftMint: nftMintSigner.address,
+        owner: market.lpOwner,
         permission: limitOrderDelegatePermissionMask([
           LimitOrderDelegatePermission.CancelLimitOrder,
         ]),
       });
-    sendTransaction(svm, permissionTx, [market.lpOwner]);
+    await sendTransaction(svm, permissionInstructions, market.lpOwner);
 
     const xBefore = getTokenAmount(svm, market.lpTokenX);
-    const { tx } = await client.limitOrder.cancelLimitOrder({
-      ...delegateAccounts(orderPool, nftMintKp.publicKey),
+    const { instructions } = await client.limitOrder.cancelLimitOrder({
+      ...delegateAccounts(orderPool, nftMintSigner.address),
       tickIds: [tickId],
     });
-    sendTransaction(svm, tx, [delegate]);
-    expect(
-      getTokenAmount(svm, market.lpTokenX).sub(xBefore).eq(orderAmount),
-    ).toBe(true);
+    await sendTransaction(svm, instructions, delegate);
+    expect(getTokenAmount(svm, market.lpTokenX) - xBefore).toBe(orderAmount);
   });
 
   it("claims a reward to the owner's token account", async () => {
-    const rewardMint = createToken(svm, market.payer);
-    const funderToken = mintSplTokenTo(
+    const rewardMint = await createToken(svm, market.payer);
+    const funderToken = await mintSplTokenTo(
       svm,
       market.payer,
       rewardMint,
-      market.creator.publicKey,
+      market.creator.address,
     );
-    const ownerReward = getOrCreateAssociatedTokenAccount(
+    const ownerReward = await getOrCreateAssociatedTokenAccount(
       svm,
       market.payer,
       rewardMint,
-      market.lpOwner.publicKey,
+      market.lpOwner.address,
     );
     const rewardPool = await initializeStaticPool(svm, client, market, {
       configArgs: {
@@ -248,63 +239,65 @@ describe("NFT delegates", () => {
       RANGE,
     ]);
 
-    const { tx: initTx } = await client.reward.initializeReward({
-      pool: rewardPool,
-      rewardMint,
-      rewardAuthority: market.creator.publicKey,
-      creator: market.creator.publicKey,
-      payer: market.payer.publicKey,
-    });
-    sendTransaction(svm, initTx, [market.payer, market.creator]);
-    const now = new BN(svm.getClock().unixTimestamp.toString());
-    const openTime = now.addn(10);
-    const endTime = openTime.addn(86_400 + 60);
-    const emissionPerSecond = new BN(1).shln(64);
-    const { tx: emitTx } = await client.reward.setRewardEmission({
-      pool: rewardPool,
-      rewardMint,
-      funderTokenAccount: funderToken,
-      funder: market.creator.publicKey,
-      authority: market.creator.publicKey,
-      parameters: {
-        index: 0,
-        openTime,
-        endTime,
-        emissionPerSecond,
-        maxAmount: endTime.sub(openTime).mul(emissionPerSecond).shrn(64),
-      },
-    });
-    sendTransaction(svm, emitTx, [market.creator]);
-    warpToTime(svm, BigInt(now.addn(610).toString()));
+    const { instructions: initInstructions } =
+      await client.reward.initializeReward({
+        pool: rewardPool,
+        rewardMint,
+        rewardAuthority: market.creator.address,
+        creator: market.creator,
+        payer: market.payer,
+      });
+    await sendTransaction(svm, initInstructions, market.payer);
+    const now = svm.getClock().unixTimestamp;
+    const openTime = now + 10n;
+    const endTime = openTime + (86_400n + 60n);
+    const emissionPerSecond = 1n << 64n;
+    const { instructions: emitInstructions } =
+      await client.reward.setRewardEmission({
+        pool: rewardPool,
+        rewardMint,
+        funderTokenAccount: funderToken,
+        funder: market.creator,
+        authority: market.creator,
+        parameters: {
+          index: 0,
+          openTime,
+          endTime,
+          emissionPerSecond,
+          maxAmount: ((endTime - openTime) * emissionPerSecond) >> 64n,
+        },
+      });
+    await sendTransaction(svm, emitInstructions, market.creator);
+    warpToTime(svm, now + 610n);
 
-    approveNftDelegate(svm, {
+    await approveNftDelegate(svm, {
       nftAccount: opened.nftAccount,
       owner: market.lpOwner,
-      delegate: delegate.publicKey,
+      delegate: delegate.address,
     });
     await grant(opened.nftMint, [PositionDelegatePermission.ClaimReward]);
     const before = getTokenAmount(svm, ownerReward);
-    const { tx } = await client.reward.claimReward({
+    const { instructions } = await client.reward.claimReward({
       pool: rewardPool,
       nftMint: opened.nftMint,
-      owner: market.lpOwner.publicKey,
-      signer: delegate.publicKey,
+      owner: market.lpOwner.address,
+      signer: delegate,
       rewardMint,
       userTokenAccount: ownerReward,
       rewardIndex: 0,
       bitmap: liquidityBitmap([0]),
       tickRanges: [RANGE],
     });
-    sendTransaction(svm, tx, [delegate]);
-    expect(big(getTokenAmount(svm, ownerReward))).toBeGreaterThan(big(before));
+    await sendTransaction(svm, instructions, delegate);
+    expect(getTokenAmount(svm, ownerReward)).toBeGreaterThan(before);
   });
 
   it("expands and removes ranges with the owner as rent receiver", async () => {
     const opened = await openFundedPosition(svm, client, market, pool, [RANGE]);
-    approveNftDelegate(svm, {
+    await approveNftDelegate(svm, {
       nftAccount: opened.nftAccount,
       owner: market.lpOwner,
-      delegate: delegate.publicKey,
+      delegate: delegate.address,
     });
     await grant(opened.nftMint, [
       PositionDelegatePermission.UpdatePositionRange,
@@ -312,33 +305,33 @@ describe("NFT delegates", () => {
 
     const expand = await client.position.expandPosition({
       pool,
-      signer: delegate.publicKey,
-      payer: delegate.publicKey,
+      signer: delegate,
+      payer: delegate,
       nftMint: opened.nftMint,
-      owner: market.lpOwner.publicKey,
+      owner: market.lpOwner.address,
       tickRanges: [RANGE_ABOVE],
     });
-    sendTransaction(svm, expand.tx, [delegate]);
+    await sendTransaction(svm, expand.instructions, delegate);
     expect(await client.state.decodePositions(opened.position)).toHaveLength(2);
 
     const removal = {
       pool,
-      signer: delegate.publicKey,
+      signer: delegate,
       nftMint: opened.nftMint,
-      owner: market.lpOwner.publicKey,
-      rentReceiver: market.lpOwner.publicKey,
+      owner: market.lpOwner.address,
+      rentReceiver: market.lpOwner.address,
       tickRanges: [RANGE_ABOVE],
       parameters: { bitmap: liquidityBitmap([1]), expectedLayoutVersion: null },
     };
     await expect(
       client.position.removePosition({
         ...removal,
-        rentReceiver: delegate.publicKey,
+        rentReceiver: delegate.address,
       }),
     ).rejects.toMatchObject({ code: PoolErrorCode.InvalidPermission });
 
-    const { tx } = await client.position.removePosition(removal);
-    sendTransaction(svm, tx, [delegate]);
+    const { instructions } = await client.position.removePosition(removal);
+    await sendTransaction(svm, instructions, delegate);
     const remaining = await client.state.decodePositions(opened.position);
     expect(remaining).toHaveLength(1);
     expect(remaining[0].tickLowerId).toBe(RANGE.tickLowerId);
@@ -346,23 +339,23 @@ describe("NFT delegates", () => {
 
   it("refreshes fees and rewards without any permission bit", async () => {
     const opened = await openFundedPosition(svm, client, market, pool, [RANGE]);
-    approveNftDelegate(svm, {
+    await approveNftDelegate(svm, {
       nftAccount: opened.nftAccount,
       owner: market.lpOwner,
-      delegate: delegate.publicKey,
+      delegate: delegate.address,
     });
     expect(
       (await client.state.fetchPositionArray(opened.position))
         .delegatePermission,
     ).toBe(0);
-    const { tx } = await client.position.refreshFeesAndRewards({
+    const { instructions } = await client.position.refreshFeesAndRewards({
       pool,
       nftMint: opened.nftMint,
-      owner: market.lpOwner.publicKey,
-      signer: delegate.publicKey,
+      owner: market.lpOwner.address,
+      signer: delegate,
       bitmap: liquidityBitmap([0]),
       tickRanges: [RANGE],
     });
-    sendTransaction(svm, tx, [delegate]);
+    await sendTransaction(svm, instructions, delegate);
   });
 });

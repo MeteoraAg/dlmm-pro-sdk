@@ -33,7 +33,7 @@ for (const account of initializeReward.accounts) {
 }
 
 // Codama renders the u128 constants through a JavaScript number, which rounds
-// them. src/kit/constants.ts reads the constants from the IDL instead.
+// them. src/constants.ts reads the constants from the IDL instead.
 idl.constants = [];
 
 // Codama's defaults for an Anchor IDL, without the two visitors that flatten
@@ -52,7 +52,7 @@ codama.update(transformU8ArraysToBytesVisitor());
 
 await codama.accept(
   renderVisitor(root, {
-    generatedFolder: "src/kit/generated",
+    generatedFolder: "src/generated",
     kitImportStrategy: "rootOnly",
     syncPackageJson: false,
   }),

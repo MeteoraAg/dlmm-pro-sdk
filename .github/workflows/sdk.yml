@@ -40,7 +40,7 @@ jobs:
         run: pnpm format
 
       - name: Generated client matches the IDL
-        run: pnpm generate && git add --intent-to-add src/kit/generated && git diff --exit-code --stat -- src/kit/generated
+        run: pnpm generate && git add --intent-to-add src/generated && git diff --exit-code --stat -- src/generated
 
   typecheck:
     name: Type Check

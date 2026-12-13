@@ -1,43 +1,43 @@
-import { BN, type IdlEvents } from "@coral-xyz/anchor";
 import {
-  ExtensionType,
-  getAssociatedTokenAddressSync,
-  NATIVE_MINT,
-  TOKEN_2022_PROGRAM_ID,
-} from "@solana/spl-token";
-import {
-  Keypair,
-  PublicKey,
-  SYSVAR_CLOCK_PUBKEY,
-  Transaction,
-} from "@solana/web3.js";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+  address,
+  generateKeyPairSigner,
+  type Address,
+  type KeyPairSigner,
+} from "@solana/kit";
+import { TOKEN_2022_PROGRAM_ADDRESS } from "@solana-program/token-2022";
+import { beforeAll, describe, expect, it } from "vitest";
 import {
   buildLiquidityShape,
   deriveLimitOrder,
   deriveReserve,
   deriveTickArrayBitmapExtension,
   DlmmProClient,
+  EVT_CANCEL_LIMIT_ORDER_EVENT_DISCRIMINATOR,
+  EVT_SWAP_EVENT_DISCRIMINATOR,
+  getEvtCancelLimitOrderEventDecoder,
+  getEvtSwapEventDecoder,
   getSqrtPriceFromTickId,
   LimitOrderDelegatePermission,
   limitOrderDelegatePermissionMask,
   limitOrderTicksFromShape,
   MAX_TICK_ID,
+  NATIVE_MINT,
   PoolErrorCode,
   relativeTickFromSlippage,
   StrategyType,
   tickArraysForTickIds,
   wrapSOLInstruction,
-  type DlmmProTypes,
+  type EvtCancelLimitOrderEvent,
   type FeeLimit,
+  type NullableOptions,
 } from "../src";
 import {
   accountExists,
-  big,
+  associatedTokenAddress,
   createAndFundWallet,
   createFundedMarket,
   createNativeMint,
-  createSvmConnection,
+  createSvmRpc,
   createToken2022Mint,
   defaultStaticConfigArgs,
   findEvent,
@@ -54,66 +54,68 @@ import {
   seedPoolLiquidity,
   sendTransaction,
   sendTransactionExpectingError,
+  type AccountRequest,
   type Market,
 } from "./helpers";
 
-type CancelEvent = IdlEvents<DlmmProTypes>["evtCancelLimitOrder"];
+type CancelEvent = EvtCancelLimitOrderEvent;
+
+const SYSVAR_CLOCK_ADDRESS = address(
+  "SysvarC1ock11111111111111111111111111111111",
+);
 
 describe("limit orders", () => {
   const svm = initializeSVM();
-  const connection = createSvmConnection(svm);
-  const client = new DlmmProClient(connection);
+  const requests: AccountRequest[] = [];
+  const client = new DlmmProClient(createSvmRpc(svm, requests));
   const tickSpacing = 1;
   const askTickId = 2;
   const bidTickId = -2;
-  const orderAmount = new BN(100_000);
+  const orderAmount = 100_000n;
   // Large enough to fill every order the tests rest near the opening price.
-  const sweepAmount = new BN(1_000_000_000);
+  const sweepAmount = 1_000_000_000n;
 
   let market: Market;
 
   beforeAll(async () => {
-    market = await createFundedMarket({ svm, client });
+    market = await createFundedMarket({ svm });
   });
 
-  async function seededPool(): Promise<PublicKey> {
+  async function seededPool(): Promise<Address> {
     const pool = await initializeStaticPool(svm, client, market);
     await seedPoolLiquidity(svm, client, market, pool);
     return pool;
   }
 
   async function openOrder(args: {
-    pool: PublicKey;
+    pool: Address;
     isAskSide: boolean;
-    ticks: { id: number; amount: BN }[];
+    ticks: { id: number; amount: bigint }[];
     relativeTick?: {
       spacingAlignedMinTickId: number;
       spacingAlignedMaxTickId: number;
     } | null;
-    referral?: PublicKey;
+    referral?: Address;
   }) {
-    const nftMintKp = Keypair.generate();
+    const nftMintSigner = await generateKeyPairSigner();
     const opened = await client.limitOrder.openLimitOrder({
       pool: args.pool,
-      nftMint: nftMintKp.publicKey,
-      owner: market.lpOwner.publicKey,
-      payer: market.payer.publicKey,
+      nftMint: nftMintSigner,
+      owner: market.lpOwner,
+      payer: market.payer,
       tokenMint: args.isAskSide ? market.tokenXMint : market.tokenYMint,
       userToken: args.isAskSide ? market.lpTokenX : market.lpTokenY,
       parameters: {
         isAskSide: args.isAskSide,
-        maxAmount: args.ticks.reduce(
-          (sum, tick) => sum.add(tick.amount),
-          new BN(0),
-        ),
+        maxAmount: args.ticks.reduce((sum, tick) => sum + tick.amount, 0n),
         relativeTick: args.relativeTick ?? null,
         ticks: args.ticks,
       },
       referral: args.referral,
     });
-    sendTransaction(svm, opened.tx, [market.payer, market.lpOwner, nftMintKp]);
+    await sendTransaction(svm, opened.instructions, market.payer);
     return {
-      nftMint: nftMintKp.publicKey,
+      nftMint: nftMintSigner.address,
       tickIds: args.ticks.map((tick) => tick.id),
       limitOrder: opened.limitOrder,
     };
@@ -121,57 +123,60 @@ describe("limit orders", () => {
 
   /** Cancels and closes the order, checking the owner receives what the event reports. */
   async function cancelAndClose(args: {
-    pool: PublicKey;
-    nftMint: PublicKey;
+    pool: Address;
+    nftMint: Address;
     tickIds: number[];
-    limitOrder: PublicKey;
-    referralToken?: PublicKey;
+    limitOrder: Address;
+    referralToken?: Address;
   }): Promise<CancelEvent> {
     const xBefore = getTokenAmount(svm, market.lpTokenX);
     const yBefore = getTokenAmount(svm, market.lpTokenY);
-    const { tx: cancelTx } = await client.limitOrder.cancelLimitOrder({
-      ...lpAccounts(market, args.pool, args.nftMint),
-      tickIds: args.tickIds,
-      referralToken: args.referralToken,
-    });
+    const { instructions: cancelInstructions } =
+      await client.limitOrder.cancelLimitOrder({
+        ...lpAccounts(market, args.pool, args.nftMint),
+        tickIds: args.tickIds,
+        referralToken: args.referralToken,
+      });
     const cancelled = findEvent(
-      sendTransaction(svm, cancelTx, [market.lpOwner]),
-      "evtCancelLimitOrder",
+      await sendTransaction(svm, cancelInstructions, market.lpOwner),
+      EVT_CANCEL_LIMIT_ORDER_EVENT_DISCRIMINATOR,
+      getEvtCancelLimitOrderEventDecoder(),
     );
     expect({
-      x: getTokenAmount(svm, market.lpTokenX).sub(xBefore).toString(),
-      y: getTokenAmount(svm, market.lpTokenY).sub(yBefore).toString(),
+      x: getTokenAmount(svm, market.lpTokenX) - xBefore,
+      y: getTokenAmount(svm, market.lpTokenY) - yBefore,
       tickIds: cancelled.tickIds,
     }).toEqual({
-      x: cancelled.ownerAmountX.toString(),
-      y: cancelled.ownerAmountY.toString(),
+      x: cancelled.ownerAmountX,
+      y: cancelled.ownerAmountY,
       tickIds: args.tickIds,
     });
 
-    const { tx: closeTx } = await client.limitOrder.closeLimitOrder({
-      pool: args.pool,
-      nftMint: args.nftMint,
-      owner: market.lpOwner.publicKey,
-      rentReceiver: market.lpOwner.publicKey,
-    });
-    sendTransaction(svm, closeTx, [market.lpOwner]);
+    const { instructions: closeInstructions } =
+      await client.limitOrder.closeLimitOrder({
+        pool: args.pool,
+        nftMint: args.nftMint,
+        owner: market.lpOwner,
+        rentReceiver: market.lpOwner.address,
+      });
+    await sendTransaction(svm, closeInstructions, market.lpOwner);
     expect(accountExists(svm, args.limitOrder)).toBe(false);
     return cancelled;
   }
 
   /** A fully filled ask returns no X but its fee share, and Y for the fill. */
-  function expectFilledAsk(cancelled: CancelEvent, limitOrderFee: BN) {
-    expect(big(limitOrderFee)).toBeGreaterThan(0n);
-    expect(cancelled.ownerFeeX.toString()).toBe(limitOrderFee.toString());
-    expect(cancelled.ownerAmountX.toString()).toBe(limitOrderFee.toString());
-    expect(big(cancelled.ownerAmountY)).toBeGreaterThan(0n);
+  function expectFilledAsk(cancelled: CancelEvent, limitOrderFee: bigint) {
+    expect(limitOrderFee).toBeGreaterThan(0n);
+    expect(cancelled.ownerFeeX).toBe(limitOrderFee);
+    expect(cancelled.ownerAmountX).toBe(limitOrderFee);
+    expect(cancelled.ownerAmountY).toBeGreaterThan(0n);
   }
 
   it("opens, updates permission, cancels, and closes an unfilled ask", async () => {
     const pool = await seededPool();
     const reserveBefore = getTokenAmount(
       svm,
-      deriveReserve(market.tokenXMint, pool),
+      await deriveReserve(market.tokenXMint, pool),
     );
     const opened = await openOrder({
       pool,
@@ -179,40 +184,37 @@ describe("limit orders", () => {
       ticks: [{ id: askTickId, amount: orderAmount }],
     });
 
-    expect(opened.limitOrder.toBase58()).toBe(
-      deriveLimitOrder(opened.nftMint).toBase58(),
-    );
+    expect(opened.limitOrder).toBe(await deriveLimitOrder(opened.nftMint));
     expect(
-      getTokenAmount(svm, deriveReserve(market.tokenXMint, pool))
-        .sub(reserveBefore)
-        .eq(orderAmount),
-    ).toBe(true);
+      getTokenAmount(svm, await deriveReserve(market.tokenXMint, pool)) -
+        reserveBefore,
+    ).toBe(orderAmount);
 
     const permission = limitOrderDelegatePermissionMask([
       LimitOrderDelegatePermission.CancelLimitOrder,
     ]);
-    const { tx: permTx } =
+    const { instructions: permInstructions } =
       await client.limitOrder.updateLimitOrderDelegatePermission({
         nftMint: opened.nftMint,
-        owner: market.lpOwner.publicKey,
+        owner: market.lpOwner,
         permission,
       });
-    sendTransaction(svm, permTx, [market.lpOwner]);
+    await sendTransaction(svm, permInstructions, market.lpOwner);
     expect(
       (await client.state.fetchLimitOrder(opened.limitOrder))
         .delegatePermission,
     ).toBe(permission);
 
     const cancelled = await cancelAndClose({ pool, ...opened });
-    expect(cancelled.ownerAmountX.toString()).toBe(orderAmount.toString());
-    expect(cancelled.ownerAmountY.toString()).toBe("0");
+    expect(cancelled.ownerAmountX).toBe(orderAmount);
+    expect(cancelled.ownerAmountY).toBe(0n);
   });
 
   it("opens, cancels, and closes an unfilled bid", async () => {
     const pool = await seededPool();
     const reserveBefore = getTokenAmount(
       svm,
-      deriveReserve(market.tokenYMint, pool),
+      await deriveReserve(market.tokenYMint, pool),
     );
     const opened = await openOrder({
       pool,
@@ -220,14 +222,13 @@ describe("limit orders", () => {
       ticks: [{ id: bidTickId, amount: orderAmount }],
     });
     expect(
-      getTokenAmount(svm, deriveReserve(market.tokenYMint, pool))
-        .sub(reserveBefore)
-        .eq(orderAmount),
-    ).toBe(true);
+      getTokenAmount(svm, await deriveReserve(market.tokenYMint, pool)) -
+        reserveBefore,
+    ).toBe(orderAmount);
 
     const cancelled = await cancelAndClose({ pool, ...opened });
-    expect(cancelled.ownerAmountX.toString()).toBe("0");
-    expect(cancelled.ownerAmountY.toString()).toBe(orderAmount.toString());
+    expect(cancelled.ownerAmountX).toBe(0n);
+    expect(cancelled.ownerAmountY).toBe(orderAmount);
   });
 
   it("fills an ask via swap then collects Y on cancel", async () => {
@@ -239,7 +240,8 @@ describe("limit orders", () => {
     });
     const { limitOrderFee } = findEvent(
       await pushPrice(svm, client, market, pool, "up", sweepAmount),
-      "evtSwap",
+      EVT_SWAP_EVENT_DISCRIMINATOR,
+      getEvtSwapEventDecoder(),
     );
 
     expectFilledAsk(await cancelAndClose({ pool, ...opened }), limitOrderFee);
@@ -254,36 +256,38 @@ describe("limit orders", () => {
     });
     const { limitOrderFee } = findEvent(
       await pushPrice(svm, client, market, pool, "down", sweepAmount),
-      "evtSwap",
+      EVT_SWAP_EVENT_DISCRIMINATOR,
+      getEvtSwapEventDecoder(),
     );
 
     const cancelled = await cancelAndClose({ pool, ...opened });
-    expect(big(limitOrderFee)).toBeGreaterThan(0n);
-    expect(cancelled.ownerFeeY.toString()).toBe(limitOrderFee.toString());
-    expect(cancelled.ownerAmountY.toString()).toBe(limitOrderFee.toString());
-    expect(big(cancelled.ownerAmountX)).toBeGreaterThan(0n);
+    expect(limitOrderFee).toBeGreaterThan(0n);
+    expect(cancelled.ownerFeeY).toBe(limitOrderFee);
+    expect(cancelled.ownerAmountY).toBe(limitOrderFee);
+    expect(cancelled.ownerAmountX).toBeGreaterThan(0n);
   });
 
   it("cancels a partially filled ask for leftover X and filled Y", async () => {
     const pool = await seededPool();
-    const amount = new BN(1_000_000_000);
+    const amount = 1_000_000_000n;
     const opened = await openOrder({
       pool,
       isAskSide: true,
       ticks: [{ id: askTickId, amount }],
     });
     const { limitOrderFee } = findEvent(
-      await pushPrice(svm, client, market, pool, "up", new BN(100_000_000)),
-      "evtSwap",
+      await pushPrice(svm, client, market, pool, "up", 100_000_000n),
+      EVT_SWAP_EVENT_DISCRIMINATOR,
+      getEvtSwapEventDecoder(),
     );
 
     const cancelled = await cancelAndClose({ pool, ...opened });
-    expect(big(limitOrderFee)).toBeGreaterThan(0n);
-    expect(cancelled.ownerFeeX.toString()).toBe(limitOrderFee.toString());
-    const leftover = cancelled.ownerAmountX.sub(cancelled.ownerFeeX);
-    expect(big(leftover)).toBeGreaterThan(0n);
-    expect(big(leftover)).toBeLessThan(big(amount));
-    expect(big(cancelled.ownerAmountY)).toBeGreaterThan(0n);
+    expect(limitOrderFee).toBeGreaterThan(0n);
+    expect(cancelled.ownerFeeX).toBe(limitOrderFee);
+    const leftover = cancelled.ownerAmountX - cancelled.ownerFeeX;
+    expect(leftover).toBeGreaterThan(0n);
+    expect(leftover).toBeLessThan(amount);
+    expect(cancelled.ownerAmountY).toBeGreaterThan(0n);
   });
 
   it("opens, fills, and cancels a multi-tick ask", async () => {
@@ -299,7 +303,8 @@ describe("limit orders", () => {
 
     const { limitOrderFee } = findEvent(
       await pushPrice(svm, client, market, pool, "up", sweepAmount),
-      "evtSwap",
+      EVT_SWAP_EVENT_DISCRIMINATOR,
+      getEvtSwapEventDecoder(),
     );
 
     expectFilledAsk(await cancelAndClose({ pool, ...opened }), limitOrderFee);
@@ -321,7 +326,8 @@ describe("limit orders", () => {
 
     const { limitOrderFee } = findEvent(
       await pushPrice(svm, client, market, pool, "up", sweepAmount),
-      "evtSwap",
+      EVT_SWAP_EVENT_DISCRIMINATOR,
+      getEvtSwapEventDecoder(),
     );
 
     expectFilledAsk(await cancelAndClose({ pool, ...opened }), limitOrderFee);
@@ -336,34 +342,34 @@ describe("limit orders", () => {
     });
     const cancelArgs = lpAccounts(market, pool, opened.nftMint);
 
-    const { tx: cancelTx } =
+    const { instructions: cancelInstructions } =
       await client.limitOrder.cancelLimitOrder(cancelArgs);
     const cancelled = findEvent(
-      sendTransaction(svm, cancelTx, [market.lpOwner]),
-      "evtCancelLimitOrder",
+      await sendTransaction(svm, cancelInstructions, market.lpOwner),
+      EVT_CANCEL_LIMIT_ORDER_EVENT_DISCRIMINATOR,
+      getEvtCancelLimitOrderEventDecoder(),
     );
     expect(cancelled.tickIds).toEqual(opened.tickIds);
-    expect(cancelled.ownerAmountX.toString()).toBe(
-      orderAmount.muln(3).toString(),
-    );
+    expect(cancelled.ownerAmountX).toBe(orderAmount * 3n);
     await expect(
       client.limitOrder.cancelLimitOrder(cancelArgs),
     ).rejects.toMatchObject({ code: PoolErrorCode.InvalidParameters });
 
-    const { tx: closeTx } = await client.limitOrder.closeLimitOrder({
-      pool,
-      nftMint: opened.nftMint,
-      owner: market.lpOwner.publicKey,
-      rentReceiver: market.lpOwner.publicKey,
-    });
-    sendTransaction(svm, closeTx, [market.lpOwner]);
+    const { instructions: closeInstructions } =
+      await client.limitOrder.closeLimitOrder({
+        pool,
+        nftMint: opened.nftMint,
+        owner: market.lpOwner,
+        rentReceiver: market.lpOwner.address,
+      });
+    await sendTransaction(svm, closeInstructions, market.lpOwner);
     expect(accountExists(svm, opened.limitOrder)).toBe(false);
   });
 
   it("pays the referral its cut of a filled order's fee on cancel", async () => {
     const pool = await seededPool();
-    const referral = Keypair.generate().publicKey;
-    const referralToken = getOrCreateAssociatedTokenAccount(
+    const referral = (await generateKeyPairSigner()).address;
+    const referralToken = await getOrCreateAssociatedTokenAccount(
       svm,
       market.payer,
       market.tokenXMint,
@@ -377,29 +383,29 @@ describe("limit orders", () => {
     });
     const { limitOrderFee } = findEvent(
       await pushPrice(svm, client, market, pool, "up", sweepAmount),
-      "evtSwap",
+      EVT_SWAP_EVENT_DISCRIMINATOR,
+      getEvtSwapEventDecoder(),
     );
 
     const referralBefore = getTokenAmount(svm, referralToken);
     const cancelled = await cancelAndClose({ pool, ...opened, referralToken });
-    expect(big(cancelled.referralFee)).toBeGreaterThan(0n);
+    expect(cancelled.referralFee).toBeGreaterThan(0n);
     expect(cancelled.referralFeesOnTokenX).toBe(true);
-    expect(
-      getTokenAmount(svm, referralToken).sub(referralBefore).toString(),
-    ).toBe(cancelled.referralFee.toString());
-    expect(cancelled.ownerFeeX.add(cancelled.referralFee).toString()).toBe(
-      limitOrderFee.toString(),
+    expect(getTokenAmount(svm, referralToken) - referralBefore).toBe(
+      cancelled.referralFee,
     );
+    expect(cancelled.ownerFeeX + cancelled.referralFee).toBe(limitOrderFee);
   });
 
   it("passes the bitmap extension for an ask outside the inline bitmap", async () => {
     const pool = await seededPool();
-    const { tx: extTx } = await client.pool.initializeTickBitmapExtension({
-      pool,
-      funder: market.payer.publicKey,
-    });
-    sendTransaction(svm, extTx, [market.payer]);
-    const extension = deriveTickArrayBitmapExtension(pool);
+    const { instructions: extInstructions } =
+      await client.pool.initializeTickBitmapExtension({
+        pool,
+        funder: market.payer,
+      });
+    await sendTransaction(svm, extInstructions, market.payer);
+    const extension = await deriveTickArrayBitmapExtension(pool);
     const outerTickId = 65_600;
 
     const opened = await openOrder({
@@ -452,8 +458,8 @@ describe("limit orders", () => {
     ]);
     const openArgs = {
       pool,
-      owner: market.lpOwner.publicKey,
-      payer: market.payer.publicKey,
+      owner: market.lpOwner,
+      payer: market.payer,
       tokenMint: market.tokenXMint,
       userToken: market.lpTokenX,
     };
@@ -461,7 +467,7 @@ describe("limit orders", () => {
     await expect(
       client.limitOrder.openLimitOrder({
         ...openArgs,
-        nftMint: Keypair.generate().publicKey,
+        nftMint: await generateKeyPairSigner(),
         parameters: {
           isAskSide: true,
           maxAmount: orderAmount,
@@ -476,7 +482,7 @@ describe("limit orders", () => {
     await expect(
       client.limitOrder.openLimitOrder({
         ...openArgs,
-        nftMint: Keypair.generate().publicKey,
+        nftMint: await generateKeyPairSigner(),
         parameters: {
           isAskSide: true,
           maxAmount: orderAmount,
@@ -538,7 +544,7 @@ describe("limit orders", () => {
   });
 
   describe("strategy shapes", () => {
-    const unitAmount = new BN(10_000);
+    const unitAmount = 10_000n;
     const shapeArgs = {
       minTickId: -20,
       maxTickId: 20,
@@ -599,12 +605,12 @@ describe("limit orders", () => {
           openedBid.limitOrder,
         );
         expect(askLegs.map((leg) => leg.tickId)).toEqual(openedAsk.tickIds);
-        expect(askLegs.map((leg) => leg.amount.toString())).toEqual(
-          ask.ticks.map((tick) => tick.amount.toString()),
+        expect(askLegs.map((leg) => leg.amount)).toEqual(
+          ask.ticks.map((tick) => tick.amount),
         );
         expect(bidLegs.map((leg) => leg.tickId)).toEqual(openedBid.tickIds);
-        expect(bidLegs.map((leg) => leg.amount.toString())).toEqual(
-          bid.ticks.map((tick) => tick.amount.toString()),
+        expect(bidLegs.map((leg) => leg.amount)).toEqual(
+          bid.ticks.map((tick) => tick.amount),
         );
 
         await cancelAndClose({ pool, ...openedAsk });
@@ -640,8 +646,8 @@ describe("limit orders", () => {
       });
       const legs = await client.state.decodeLimitOrderData(opened.limitOrder);
       expect(legs.map((leg) => leg.tickId)).toEqual([1, 2]);
-      expect(legs.map((leg) => leg.amount.toString())).toEqual(
-        ask.ticks.map((tick) => tick.amount.toString()),
+      expect(legs.map((leg) => leg.amount)).toEqual(
+        ask.ticks.map((tick) => tick.amount),
       );
 
       await cancelAndClose({ pool, ...opened });
@@ -760,16 +766,16 @@ describe("limit orders", () => {
     const pool = await initializeStaticPool(svm, client, market);
     const openArgs = {
       pool,
-      owner: market.lpOwner.publicKey,
-      payer: market.payer.publicKey,
+      owner: market.lpOwner,
+      payer: market.payer,
       tokenMint: market.tokenXMint,
       userToken: market.lpTokenX,
-      tickArrays: tickArraysForTickIds(pool, [2, 3, 4], tickSpacing),
+      tickArrays: await tickArraysForTickIds(pool, [2, 3, 4], tickSpacing),
     };
     await expect(
       client.limitOrder.openLimitOrder({
         ...openArgs,
-        nftMint: Keypair.generate().publicKey,
+        nftMint: await generateKeyPairSigner(),
         parameters: {
           isAskSide: true,
           maxAmount: orderAmount,
@@ -781,10 +787,10 @@ describe("limit orders", () => {
     await expect(
       client.limitOrder.openLimitOrder({
         ...openArgs,
-        nftMint: Keypair.generate().publicKey,
+        nftMint: await generateKeyPairSigner(),
         parameters: {
           isAskSide: true,
-          maxAmount: orderAmount.muln(2),
+          maxAmount: orderAmount * 2n,
           relativeTick: null,
           ticks: [
             { id: 4, amount: orderAmount },
@@ -796,12 +802,12 @@ describe("limit orders", () => {
     await expect(
       client.limitOrder.openLimitOrder({
         ...openArgs,
-        nftMint: Keypair.generate().publicKey,
+        nftMint: await generateKeyPairSigner(),
         parameters: {
           isAskSide: true,
           maxAmount: orderAmount,
           relativeTick: null,
-          ticks: [{ id: 2, amount: new BN(0) }],
+          ticks: [{ id: 2, amount: 0n }],
         },
       }),
     ).rejects.toMatchObject({ code: PoolErrorCode.InvalidParameters });
@@ -811,8 +817,8 @@ describe("limit orders", () => {
     const cancelArgs = {
       ...lpAccounts(
         market,
-        Keypair.generate().publicKey,
-        Keypair.generate().publicKey,
+        (await generateKeyPairSigner()).address,
+        (await generateKeyPairSigner()).address,
       ),
       tickArrays: [],
     };
@@ -828,46 +834,42 @@ describe("limit orders", () => {
   });
 
   describe("openCrossedLimitOrder", () => {
-    const amount = new BN(200_000_000);
+    const amount = 200_000_000n;
 
     async function buildCrossed(args: {
-      pool: PublicKey;
+      pool: Address;
       isAskSide: boolean;
       tickId: number;
-      amount?: BN;
+      amount?: bigint;
       maxTickArrays?: number;
-      minimumOutputAmount?: BN;
-      feeLimit?: FeeLimit;
-      owner?: Keypair;
-      payer?: Keypair;
+      minimumOutputAmount?: bigint;
+      feeLimit?: NullableOptions<FeeLimit>;
+      owner?: KeyPairSigner;
+      payer?: KeyPairSigner;
     }) {
       const { owner = market.swapper, payer = owner, ...order } = args;
-      const nftMint = Keypair.generate();
+      const nftMint = await generateKeyPairSigner();
       const built = await client.limitOrder.openCrossedLimitOrder({
         ...order,
-        nftMint: nftMint.publicKey,
-        owner: owner.publicKey,
-        payer: payer.publicKey,
+        nftMint,
+        owner,
+        payer,
         amount: args.amount ?? amount,
       });
       return { ...built, nftMint, owner };
     }
     type Crossed = Awaited<ReturnType<typeof buildCrossed>>;
     const send = (built: Crossed) =>
-      sendTransaction(
-        svm,
-        built.tx,
-        built.limitOrder ? [built.owner, built.nftMint] : [built.owner],
-      );
-    const tickOf = async (pool: PublicKey) =>
+      sendTransaction(svm, built.instructions, built.owner);
+    const tickOf = async (pool: Address) =>
       (await client.state.fetchPool(pool)).tickCurrentId;
     const resting = async ({ limitOrder }: Crossed) =>
       (await client.state.decodeLimitOrderData(limitOrder!)).map((order) => ({
         tickId: order.tickId,
-        amount: order.amount.toString(),
+        amount: order.amount,
       }));
     // The unit the swap is offered past the quoted fill stays with the owner.
-    const rest = ({ quote }: Crossed) => quote.amountLeft.subn(1).toString();
+    const rest = ({ quote }: Crossed) => quote.amountLeft - 1n;
 
     it("swaps up to the tick and rests the rest of the amount on it", async () => {
       for (const { isAskSide, tickId, tickCurrentId } of [
@@ -879,14 +881,12 @@ describe("limit orders", () => {
         const before = getTokenAmount(svm, input);
 
         const built = await buildCrossed({ pool, isAskSide, tickId });
-        send(built);
+        await send(built);
 
-        expect(built.quote.amountIn.gtn(0)).toBe(true);
+        expect(built.quote.amountIn).toBeGreaterThan(0n);
         expect(await tickOf(pool)).toBe(tickCurrentId);
         expect(await resting(built)).toEqual([{ tickId, amount: rest(built) }]);
-        expect(before.sub(getTokenAmount(svm, input)).toString()).toBe(
-          amount.subn(1).toString(),
-        );
+        expect(before - getTokenAmount(svm, input)).toBe(amount - 1n);
       }
     });
 
@@ -897,9 +897,9 @@ describe("limit orders", () => {
       ]);
 
       const built = await buildCrossed({ pool, isAskSide: false, tickId: 10 });
-      send(built);
+      await send(built);
 
-      expect(built.quote.amountIn.gtn(0)).toBe(true);
+      expect(built.quote.amountIn).toBeGreaterThan(0n);
       expect(await tickOf(pool)).toBe(10);
       expect(await resting(built)).toEqual([
         { tickId: 10, amount: rest(built) },
@@ -915,7 +915,11 @@ describe("limit orders", () => {
       });
 
       const built = await buildCrossed({ pool, isAskSide: false, tickId: 10 });
-      const { limitOrderFee } = findEvent(send(built), "evtSwap");
+      const { limitOrderFee } = findEvent(
+        await send(built),
+        EVT_SWAP_EVENT_DISCRIMINATOR,
+        getEvtSwapEventDecoder(),
+      );
 
       expect(await tickOf(pool)).toBe(10);
       expect(await resting(built)).toEqual([
@@ -933,18 +937,18 @@ describe("limit orders", () => {
         const before = await client.state.fetchPool(pool);
 
         const built = await buildCrossed({ pool, isAskSide, tickId });
-        send(built);
+        await send(built);
 
         const after = await client.state.fetchPool(pool);
-        expect(built.quote.amountIn.isZero()).toBe(true);
-        expect(after.sqrtPrice.eq(before.sqrtPrice)).toBe(true);
+        expect(built.quote.amountIn).toBe(0n);
+        expect(after.sqrtPrice).toBe(before.sqrtPrice);
         expect(await resting(built)).toEqual([{ tickId, amount: rest(built) }]);
       }
     });
 
     it("returns the swap alone when it fills the whole amount", async () => {
       const pool = await seededPool();
-      const small = new BN(1_000_000);
+      const small = 1_000_000n;
       const before = getTokenAmount(svm, market.swapperTokenY);
 
       const built = await buildCrossed({
@@ -953,14 +957,12 @@ describe("limit orders", () => {
         tickId: 10,
         amount: small,
       });
-      send(built);
+      await send(built);
 
       expect(built.limitOrder).toBeNull();
       expect(built.nftAccount).toBeNull();
       expect(await tickOf(pool)).toBeLessThan(10);
-      expect(
-        before.sub(getTokenAmount(svm, market.swapperTokenY)).toString(),
-      ).toBe(small.toString());
+      expect(before - getTokenAmount(svm, market.swapperTokenY)).toBe(small);
     });
 
     it("reverts when more liquidity sits before the tick than the quote saw", async () => {
@@ -980,15 +982,15 @@ describe("limit orders", () => {
       });
       const before = getTokenAmount(svm, market.swapperTokenY);
 
-      sendTransactionExpectingError(
+      await sendTransactionExpectingError(
         svm,
-        built.tx,
-        [market.swapper, built.nftMint],
+        built.instructions,
+        market.swapper,
         "InvalidParameters",
       );
 
       expect(await tickOf(pool)).toBe(0);
-      expect(getTokenAmount(svm, market.swapperTokenY).eq(before)).toBe(true);
+      expect(getTokenAmount(svm, market.swapperTokenY)).toBe(before);
     });
 
     it("reverts when the tick lies past the tick arrays the swap loads", async () => {
@@ -1001,39 +1003,39 @@ describe("limit orders", () => {
         pool,
         isAskSide: false,
         tickId: 200,
-        amount: new BN(1_000_000_000),
+        amount: 1_000_000_000n,
       };
 
       const short = await buildCrossed({ ...args, maxTickArrays: 1 });
       expect(short.quote.nextTickId).toBeLessThan(200);
-      sendTransactionExpectingError(
+      await sendTransactionExpectingError(
         svm,
-        short.tx,
-        [market.swapper, short.nftMint],
+        short.instructions,
+        market.swapper,
         "InvalidParameters",
       );
       expect(await tickOf(pool)).toBe(0);
 
       const built = await buildCrossed(args);
       expect(built.quote.nextTickId).toBe(200);
-      send(built);
+      await send(built);
       expect(await tickOf(pool)).toBe(200);
     });
 
     it("sizes the swap and the order for the input mint's transfer fee", async () => {
-      const tokenXMint = createToken2022Mint(svm, market.payer, [
+      const tokenXMint = await createToken2022Mint(svm, market.payer, [
         {
-          type: ExtensionType.TransferFeeConfig,
+          type: "TransferFeeConfig",
           transferFeeBasisPoints: 100,
           maximumFee: 1_000_000_000n,
         },
       ]);
-      const swapperTokenX = mintSplTokenTo(
+      const swapperTokenX = await mintSplTokenTo(
         svm,
         market.payer,
         tokenXMint,
-        market.swapper.publicKey,
-        TOKEN_2022_PROGRAM_ID,
+        market.swapper.address,
+        TOKEN_2022_PROGRAM_ADDRESS,
       );
       const pool = await initializeStaticPool(svm, client, {
         ...market,
@@ -1045,38 +1047,32 @@ describe("limit orders", () => {
         pool,
         isAskSide: true,
         tickId: -300,
-        amount: new BN(1_000_000),
+        amount: 1_000_000n,
       });
-      send(built);
+      await send(built);
 
       expect(await tickOf(pool)).toBe(-301);
       // Two units put one in the pool, and 1% of the other 999,998 is the fee.
-      expect(await resting(built)).toEqual([
-        { tickId: -300, amount: "989998" },
-      ]);
-      expect(before.sub(getTokenAmount(svm, swapperTokenX)).toString()).toBe(
-        "999998",
-      );
+      expect(await resting(built)).toEqual([{ tickId: -300, amount: 989998n }]);
+      expect(before - getTokenAmount(svm, swapperTokenX)).toBe(999998n);
     });
 
     it("creates the token accounts and wraps SOL once for both instructions", async () => {
       createNativeMint(svm);
-      const wrapped = getOrCreateAssociatedTokenAccount(
+      const wrapped = await getOrCreateAssociatedTokenAccount(
         svm,
         market.payer,
         NATIVE_MINT,
-        market.swapper.publicKey,
+        market.swapper.address,
       );
-      sendTransaction(
+      await sendTransaction(
         svm,
-        new Transaction().add(
-          ...wrapSOLInstruction(market.swapper.publicKey, wrapped, 50_000_000n),
-        ),
-        [market.swapper],
+        wrapSOLInstruction(market.swapper, wrapped, 50_000_000n),
+        market.swapper,
       );
 
       // One owner holds wrapped SOL already, the other nothing but SOL.
-      for (const owner of [market.swapper, createAndFundWallet(svm)]) {
+      for (const owner of [market.swapper, await createAndFundWallet(svm)]) {
         const pool = await initializeStaticPool(svm, client, {
           ...market,
           tokenYMint: NATIVE_MINT,
@@ -1088,7 +1084,7 @@ describe("limit orders", () => {
           tickId: 300,
           owner,
         });
-        send(built);
+        await send(built);
 
         expect(await tickOf(pool)).toBe(300);
         expect(await resting(built)).toEqual([
@@ -1097,13 +1093,13 @@ describe("limit orders", () => {
         expect(
           accountExists(
             svm,
-            getAssociatedTokenAddressSync(market.tokenXMint, owner.publicKey),
+            await associatedTokenAddress(market.tokenXMint, owner.address),
           ),
         ).toBe(true);
         expect(
           accountExists(
             svm,
-            getAssociatedTokenAddressSync(NATIVE_MINT, owner.publicKey),
+            await associatedTokenAddress(NATIVE_MINT, owner.address),
           ),
         ).toBe(false);
       }
@@ -1117,12 +1113,12 @@ describe("limit orders", () => {
 
       const minimum = await buildCrossed({
         ...order,
-        minimumOutputAmount: output.addn(1),
+        minimumOutputAmount: output + 1n,
       });
-      sendTransactionExpectingError(
+      await sendTransactionExpectingError(
         svm,
-        minimum.tx,
-        [market.swapper, minimum.nftMint],
+        minimum.instructions,
+        market.swapper,
         "ExceededSlippage",
       );
       const limited = await buildCrossed({
@@ -1130,25 +1126,25 @@ describe("limit orders", () => {
         feeLimit: {
           maxTransferFeeInputMintBps: null,
           maxTransferFeeOutputMintBps: null,
-          maxTradingFeeNumerator: new BN(0),
+          maxTradingFeeNumerator: 0n,
         },
       });
-      sendTransactionExpectingError(
+      await sendTransactionExpectingError(
         svm,
-        limited.tx,
-        [market.swapper, limited.nftMint],
+        limited.instructions,
+        market.swapper,
         "ExceededSlippage",
       );
 
-      send(await buildCrossed({ ...order, minimumOutputAmount: output }));
+      await send(await buildCrossed({ ...order, minimumOutputAmount: output }));
 
       expect(await tickOf(pool)).toBe(10);
     });
 
     it("lets another wallet pay the rent and the fee", async () => {
       const pool = await seededPool();
-      const owner = Keypair.generate();
-      mintSplTokenTo(svm, market.payer, market.tokenYMint, owner.publicKey);
+      const owner = await generateKeyPairSigner();
+      await mintSplTokenTo(svm, market.payer, market.tokenYMint, owner.address);
 
       const built = await buildCrossed({
         pool,
@@ -1157,38 +1153,33 @@ describe("limit orders", () => {
         owner,
         payer: market.payer,
       });
-      sendTransaction(svm, built.tx, [market.payer, owner, built.nftMint]);
+      await sendTransaction(svm, built.instructions, market.payer);
 
       expect(await tickOf(pool)).toBe(10);
       expect(
         accountExists(
           svm,
-          getAssociatedTokenAddressSync(market.tokenXMint, owner.publicKey),
+          await associatedTokenAddress(market.tokenXMint, owner.address),
         ),
       ).toBe(true);
-      expect(svm.getBalance(owner.publicKey) ?? 0n).toBe(0n);
+      expect(svm.getBalance(owner.address) ?? 0n).toBe(0n);
     });
 
     it("reads the pool, each mint and the clock once", async () => {
       const pool = await seededPool();
-      const single = vi.spyOn(connection, "getAccountInfo");
-      const multiple = vi.spyOn(connection, "getMultipleAccountsInfo");
+      requests.length = 0;
       await buildCrossed({ pool, isAskSide: false, tickId: 10 });
-      const singles = single.mock.calls.map(([address]) => address.toString());
-      const batches = multiple.mock.calls.map(([addresses]) =>
-        addresses.map((address) => address.toString()),
-      );
-      single.mockRestore();
-      multiple.mockRestore();
+      const singles = requests
+        .filter(({ method }) => method === "getAccountInfo")
+        .flatMap(({ addresses }) => addresses);
+      const batches = requests
+        .filter(({ method }) => method === "getMultipleAccounts")
+        .map(({ addresses }) => addresses);
 
       expect(singles.sort()).toEqual(
-        [market.tokenXMint, market.tokenYMint, SYSVAR_CLOCK_PUBKEY]
-          .map((address) => address.toBase58())
-          .sort(),
+        [market.tokenXMint, market.tokenYMint, SYSVAR_CLOCK_ADDRESS].sort(),
       );
-      expect(
-        batches.filter((batch) => batch.includes(pool.toBase58())),
-      ).toHaveLength(1);
+      expect(batches.filter((batch) => batch.includes(pool))).toHaveLength(1);
     });
 
     it("rejects a zero amount and a tick an order cannot rest on", async () => {
@@ -1200,7 +1191,7 @@ describe("limit orders", () => {
           pool: spaced,
           isAskSide: false,
           tickId: 10,
-          amount: new BN(0),
+          amount: 0n,
         }),
       ).rejects.toMatchObject({ code: PoolErrorCode.AmountIsZero });
       for (const tickId of [5, MAX_TICK_ID + 1]) {

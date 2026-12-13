@@ -1,16 +1,13 @@
 export { DlmmProClient } from "./dlmm_pro";
 export * from "./services";
-export {
-  createAccessRegistryProgram,
-  createDlmmProProgram,
-} from "./helpers/create_program";
+export * from "./generated";
 export { PoolError, PoolErrorCode } from "./errors";
 export * from "./types";
 export {
-  ACCESS_REGISTRY_PROGRAM_ID,
+  ACCESS_REGISTRY_PROGRAM_ADDRESS,
   BITMAP_SIZE,
   CREATOR_REWARD_INDEX,
-  DLMM_PRO_PROGRAM_ID,
+  DEFAULT_ADDRESS,
   FEE_DENOMINATOR,
   HOST_FEE_BPS,
   LIMIT_ORDER_MAX_TICK,
@@ -39,6 +36,7 @@ export {
   MM_LAUNCH_POOL_PROTOCOL_FEE_BPS,
   MM_PROTOCOL_FEE_BPS,
   MS_PER_SLOT,
+  NATIVE_MINT,
   NUM_REWARDS,
   POSITION_MAX_RANGE,
   Q64,
@@ -47,6 +45,7 @@ export {
 
 export {
   deriveDynamicConfig,
+  deriveEventAuthority,
   deriveLaunchPool,
   deriveLimitOrder,
   deriveOperator,
@@ -61,7 +60,7 @@ export {
   deriveTickArrayBitmapExtension,
   deriveTokenBadge,
 } from "./helpers/pda";
-export { readClock } from "./helpers/account_reads";
+export { readClock, type DlmmProRpc } from "./helpers/account_reads";
 export {
   findNftAccount,
   getTokenProgram,

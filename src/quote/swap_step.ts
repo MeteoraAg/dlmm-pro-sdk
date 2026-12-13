@@ -1,4 +1,3 @@
-import BN from "bn.js";
 import {
   divCeil,
   downScaleCeil,
@@ -25,39 +24,39 @@ import {
 import { Rounding, type DecodedTick } from "../types";
 
 export type SwapStepResult = {
-  includedFeeAmountIn: BN;
-  excludedFeeOutAmount: BN;
-  mmFee: BN;
-  protocolFeeOnMmFee: BN;
-  protocolFeeOnLimitOrderFee: BN;
-  limitOrderFee: BN;
-  nextSqrtPrice: BN;
-  processedOrderAmountOut: BN;
-  openOrderAmountOut: BN;
+  includedFeeAmountIn: bigint;
+  excludedFeeOutAmount: bigint;
+  mmFee: bigint;
+  protocolFeeOnMmFee: bigint;
+  protocolFeeOnLimitOrderFee: bigint;
+  limitOrderFee: bigint;
+  nextSqrtPrice: bigint;
+  processedOrderAmountOut: bigint;
+  openOrderAmountOut: bigint;
 };
 
 type LimitOrderSwapAmountFromInput = {
-  amountIn: BN;
-  amountLeft: BN;
-  outAmount: BN;
+  amountIn: bigint;
+  amountLeft: bigint;
+  outAmount: bigint;
 };
 
 type MarketMakingSwapAmountFromInput = {
-  amountIn: BN;
-  amountLeft: BN;
-  outAmount: BN;
-  nextSqrtPrice: BN;
+  amountIn: bigint;
+  amountLeft: bigint;
+  outAmount: bigint;
+  nextSqrtPrice: bigint;
 };
 
 export function isNonZeroLiquidity(tick: DecodedTick): boolean {
   return !(
-    tick.liquidityGross.isZero() &&
-    tick.openOrderAmount.isZero() &&
-    tick.processedOrderRemainingAmount.isZero()
+    tick.liquidityGross === 0n &&
+    tick.openOrderAmount === 0n &&
+    tick.processedOrderRemainingAmount === 0n
   );
 }
 
-export function getPendingLimitOrderAmount(tick: DecodedTick): BN {
+export function getPendingLimitOrderAmount(tick: DecodedTick): bigint {
   return safeAdd(
     tick.openOrderAmount,
     tick.processedOrderRemainingAmount,
@@ -66,11 +65,11 @@ export function getPendingLimitOrderAmount(tick: DecodedTick): BN {
 }
 
 function tickGetAmountInUnchecked(
-  sqrtPrice: BN,
-  outAmount: BN,
+  sqrtPrice: bigint,
+  outAmount: bigint,
   swapForY: boolean,
   rounding: Rounding,
-): BN {
+): bigint {
   const price = safeMul(sqrtPrice, sqrtPrice, U256_MAX);
   if (swapForY) {
     const prod = safeShl(outAmount, 128, U256_MAX);
@@ -79,14 +78,18 @@ function tickGetAmountInUnchecked(
       : safeDiv(prod, price, U256_MAX);
   }
   const prod = safeMul(price, outAmount, U320_MAX);
-  return rounding === Rounding.Up ? downScaleCeil(prod, 128) : prod.shrn(128);
+  return rounding === Rounding.Up ? downScaleCeil(prod, 128) : prod >> 128n;
 }
 
-function tickGetAmountOut(amountIn: BN, sqrtPrice: BN, swapForY: boolean): BN {
+function tickGetAmountOut(
+  amountIn: bigint,
+  sqrtPrice: bigint,
+  swapForY: boolean,
+): bigint {
   const price = safeMul(sqrtPrice, sqrtPrice, U256_MAX);
   if (swapForY) {
     const prod = safeMul(price, amountIn, U320_MAX);
-    return tryCastU64(prod.shrn(128));
+    return tryCastU64(prod >> 128n);
   }
   const prod = safeShl(amountIn, 128, U256_MAX);
   return tryCastU64(safeDiv(prod, price, U256_MAX));
@@ -95,22 +98,22 @@ function tickGetAmountOut(amountIn: BN, sqrtPrice: BN, swapForY: boolean): BN {
 function getCurrentLimitOrderAmounts(
   tick: DecodedTick,
   swapForY: boolean,
-): [BN, BN] {
+): [bigint, bigint] {
   const pendingLimitOrderAmount = getPendingLimitOrderAmount(tick);
-  if (pendingLimitOrderAmount.isZero()) {
-    return [new BN(0), new BN(0)];
+  if (pendingLimitOrderAmount === 0n) {
+    return [0n, 0n];
   }
   const isAsk = tick.limitOrderAskSide === 1;
   if (swapForY !== isAsk) {
     return [tick.openOrderAmount, tick.processedOrderRemainingAmount];
   }
-  return [new BN(0), new BN(0)];
+  return [0n, 0n];
 }
 
 function calculateFilledLimitOrderAmountExactIn(
   tick: DecodedTick,
-  amountIn: BN,
-  totalOutAmount: BN,
+  amountIn: bigint,
+  totalOutAmount: bigint,
   swapForY: boolean,
 ): LimitOrderSwapAmountFromInput {
   const totalAmountInUnchecked = tickGetAmountInUnchecked(
@@ -119,7 +122,7 @@ function calculateFilledLimitOrderAmountExactIn(
     swapForY,
     Rounding.Up,
   );
-  if (amountIn.gte(totalAmountInUnchecked)) {
+  if (amountIn >= totalAmountInUnchecked) {
     const totalAmountIn = tryCastU64(totalAmountInUnchecked);
     return {
       amountIn: totalAmountIn,
@@ -129,23 +132,23 @@ function calculateFilledLimitOrderAmountExactIn(
   }
   return {
     amountIn,
-    amountLeft: new BN(0),
+    amountLeft: 0n,
     outAmount: tickGetAmountOut(amountIn, tick.sqrtPrice, swapForY),
   };
 }
 
 function calculateFilledMarketMakingAmountExactIn(
-  amountIn: BN,
+  amountIn: bigint,
   swapForY: boolean,
-  currentSqrtPrice: BN,
-  nextSqrtPrice: BN,
-  currentLiquidity: BN,
+  currentSqrtPrice: bigint,
+  nextSqrtPrice: bigint,
+  currentLiquidity: bigint,
 ): MarketMakingSwapAmountFromInput {
-  if (currentLiquidity.isZero() || nextSqrtPrice.eq(currentSqrtPrice)) {
+  if (currentLiquidity === 0n || nextSqrtPrice === currentSqrtPrice) {
     return {
-      amountIn: new BN(0),
+      amountIn: 0n,
       amountLeft: amountIn,
-      outAmount: new BN(0),
+      outAmount: 0n,
       nextSqrtPrice,
     };
   }
@@ -164,10 +167,10 @@ function calculateFilledMarketMakingAmountExactIn(
         Rounding.Up,
       );
 
-  let actualNextSqrtPrice: BN;
-  let actualAmountIn: BN;
-  let amountLeft: BN;
-  if (amountIn.gte(maxAmountInUnchecked)) {
+  let actualNextSqrtPrice: bigint;
+  let actualAmountIn: bigint;
+  let amountLeft: bigint;
+  if (amountIn >= maxAmountInUnchecked) {
     const maxAmountIn = tryCastU64(maxAmountInUnchecked);
     actualNextSqrtPrice = nextSqrtPrice;
     actualAmountIn = maxAmountIn;
@@ -180,7 +183,7 @@ function calculateFilledMarketMakingAmountExactIn(
       swapForY,
     );
     actualAmountIn = amountIn;
-    amountLeft = new BN(0);
+    amountLeft = 0n;
   }
 
   const outAmount = swapForY
@@ -207,10 +210,10 @@ function calculateFilledMarketMakingAmountExactIn(
 
 function getFilledAmountResultExactIn(
   tick: DecodedTick,
-  amountIn: BN,
+  amountIn: bigint,
   swapForY: boolean,
-  currentSqrtPrice: BN,
-  currentLiquidity: BN,
+  currentSqrtPrice: bigint,
+  currentLiquidity: bigint,
 ): FilledAmountResult {
   const mmResult = calculateFilledMarketMakingAmountExactIn(
     amountIn,
@@ -223,18 +226,18 @@ function getFilledAmountResultExactIn(
   const mmAmountIn = mmResult.amountIn;
   const mmAmountOut = mmResult.outAmount;
 
-  let processedOrderAmountIn = new BN(0);
-  let processedOrderAmountOut = new BN(0);
-  let openOrderAmountIn = new BN(0);
-  let openOrderAmountOut = new BN(0);
+  let processedOrderAmountIn = 0n;
+  let processedOrderAmountOut = 0n;
+  let openOrderAmountIn = 0n;
+  let openOrderAmountOut = 0n;
 
-  if (mmResult.amountLeft.gtn(0)) {
+  if (mmResult.amountLeft > 0n) {
     const [openOrderAmount, processOrderAmount] = getCurrentLimitOrderAmounts(
       tick,
       swapForY,
     );
 
-    if (!openOrderAmount.isZero() || !processOrderAmount.isZero()) {
+    if (openOrderAmount !== 0n || processOrderAmount !== 0n) {
       const result = calculateFilledLimitOrderAmountExactIn(
         tick,
         mmResult.amountLeft,
@@ -244,7 +247,7 @@ function getFilledAmountResultExactIn(
 
       processedOrderAmountIn = result.amountIn;
       processedOrderAmountOut = result.outAmount;
-      if (result.amountLeft.gtn(0)) {
+      if (result.amountLeft > 0n) {
         const openResult = calculateFilledLimitOrderAmountExactIn(
           tick,
           result.amountLeft,
@@ -283,15 +286,15 @@ function getFilledAmountResultExactIn(
 
 export function getSwapResultExactIn(
   tick: DecodedTick,
-  tradingFeeNumerator: BN,
-  inputAmount: BN,
+  tradingFeeNumerator: bigint,
+  inputAmount: bigint,
   feeSetting: FeeSetting,
   swapForY: boolean,
-  currentSqrtPrice: BN,
-  currentLiquidity: BN,
+  currentSqrtPrice: bigint,
+  currentLiquidity: bigint,
 ): SwapStepResult {
-  let actualTradingFee = new BN(0);
-  let excludedFeeInputAmount: BN;
+  let actualTradingFee = 0n;
+  let excludedFeeInputAmount: bigint;
   if (feeSetting.feesOnInput) {
     const [amount, tradingFee] = getExcludedFeeAmount(
       tradingFeeNumerator,
@@ -314,8 +317,8 @@ export function getSwapResultExactIn(
   const amountLeft = filledAmountResult.amountLeft;
   const outAmount = filledAmountResult.outAmount;
 
-  let includedFeeAmountIn: BN;
-  if (amountLeft.gtn(0)) {
+  let includedFeeAmountIn: bigint;
+  if (amountLeft > 0n) {
     excludedFeeInputAmount = safeSub(
       excludedFeeInputAmount,
       amountLeft,
@@ -335,7 +338,7 @@ export function getSwapResultExactIn(
     includedFeeAmountIn = inputAmount;
   }
 
-  let excludedFeeOutAmount: BN;
+  let excludedFeeOutAmount: bigint;
   if (feeSetting.feesOnInput) {
     excludedFeeOutAmount = outAmount;
   } else {
@@ -375,14 +378,14 @@ export function applySwapResultToTick(
   tick: DecodedTick,
   swapResult: SwapStepResult,
 ): void {
-  if (swapResult.openOrderAmountOut.gtn(0)) {
+  if (swapResult.openOrderAmountOut > 0n) {
     tick.processedOrderRemainingAmount = safeSub(
       tick.openOrderAmount,
       swapResult.openOrderAmountOut,
       U64_MAX,
     );
-    tick.openOrderAmount = new BN(0);
-  } else if (swapResult.processedOrderAmountOut.gtn(0)) {
+    tick.openOrderAmount = 0n;
+  } else if (swapResult.processedOrderAmountOut > 0n) {
     tick.processedOrderRemainingAmount = safeSub(
       tick.processedOrderRemainingAmount,
       swapResult.processedOrderAmountOut,

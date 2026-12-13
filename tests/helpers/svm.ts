@@ -1,24 +1,37 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { IdlEvents } from "@coral-xyz/anchor";
 import {
-  Connection,
-  Keypair,
-  LAMPORTS_PER_SOL,
-  PublicKey,
-  Transaction,
-} from "@solana/web3.js";
-import { FailedTransactionMetadata, type TransactionMetadata } from "litesvm";
+  appendTransactionMessageInstructions,
+  containsBytes,
+  createTransactionMessage,
+  generateKeyPairSigner,
+  lamports,
+  pipe,
+  setTransactionMessageComputeUnitLimit,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  setTransactionMessageLoadedAccountsDataSizeLimit,
+  signTransactionMessageWithSigners,
+  type Address,
+  type Decoder,
+  type Instruction,
+  type KeyPairSigner,
+  type ReadonlyUint8Array,
+  type TransactionSigner,
+} from "@solana/kit";
 import {
-  ACCESS_REGISTRY_PROGRAM_ID,
-  createDlmmProProgram,
-  DLMM_PRO_PROGRAM_ID,
-  type DlmmProTypes,
+  FailedTransactionMetadata,
+  LiteSVM,
+  type TransactionMetadata,
+} from "litesvm";
+import {
+  ACCESS_REGISTRY_PROGRAM_ADDRESS,
+  DLMM_PRO_PROGRAM_ADDRESS,
 } from "../../src";
-import { LiteSVM } from "./litesvm";
 
 const helpersDir = path.dirname(fileURLToPath(import.meta.url));
+const LAMPORTS_PER_SOL = 1_000_000_000n;
 
 // tests/fixtures/dlmm_pro.so: dlmm-pro release 0.2.0 (a869c2f), built with `--features local`.
 function programSoPath(
@@ -41,38 +54,51 @@ function programSoPath(
 export function initializeSVM(): LiteSVM {
   const svm = new LiteSVM();
   svm.addProgramFromFile(
-    DLMM_PRO_PROGRAM_ID,
+    DLMM_PRO_PROGRAM_ADDRESS,
     programSoPath("DLMM_PRO_SO_PATH", "dlmm_pro.so"),
   );
   // access-registry d542263, built with `--features local`. It owns TokenBadge,
   // which `OnlyY` pool creation requires.
   svm.addProgramFromFile(
-    ACCESS_REGISTRY_PROGRAM_ID,
+    ACCESS_REGISTRY_PROGRAM_ADDRESS,
     programSoPath("ACCESS_REGISTRY_SO_PATH", "access_registry.so"),
   );
   return svm;
 }
 
-export function createAndFundWallet(
+export async function createAndFundWallet(
   svm: LiteSVM,
-  keypair = Keypair.generate(),
-): Keypair {
-  svm.airdrop(keypair.publicKey, BigInt(1000 * LAMPORTS_PER_SOL));
-  return keypair;
+): Promise<KeyPairSigner> {
+  const wallet = await generateKeyPairSigner();
+  svm.airdrop(wallet.address, lamports(1000n * LAMPORTS_PER_SOL));
+  return wallet;
 }
 
-export function sendTransaction(
+/**
+ * Sends `instructions` as one v1 transaction, signed by `payer` and by every
+ * signer the instructions carry.
+ */
+export async function sendTransaction(
   svm: LiteSVM,
-  tx: Transaction,
-  signers: Keypair[],
-): TransactionMetadata {
-  tx.recentBlockhash = svm.latestBlockhash();
-  if (!tx.feePayer) {
-    tx.feePayer = signers[0].publicKey;
-  }
-  tx.sign(...signers);
-
-  const result = svm.sendTransaction(tx);
+  instructions: readonly Instruction[],
+  payer: TransactionSigner,
+): Promise<TransactionMetadata> {
+  const message = pipe(
+    createTransactionMessage({ version: 1 }),
+    (m) => setTransactionMessageFeePayerSigner(payer, m),
+    (m) =>
+      setTransactionMessageLifetimeUsingBlockhash(
+        { blockhash: svm.latestBlockhash(), lastValidBlockHeight: 0n },
+        m,
+      ),
+    (m) => setTransactionMessageComputeUnitLimit(1_400_000, m),
+    (m) =>
+      setTransactionMessageLoadedAccountsDataSizeLimit(64 * 1024 * 1024, m),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+  );
+  const result = svm.sendTransaction(
+    await signTransactionMessageWithSigners(message),
+  );
   svm.expireBlockhash();
 
   if (result instanceof FailedTransactionMetadata) {
@@ -81,43 +107,37 @@ export function sendTransaction(
   return result;
 }
 
-type DlmmProEvent = IdlEvents<DlmmProTypes>;
-
-// The coder never touches the connection; Program supplies the camelCase IDL.
-const eventCoder = createDlmmProProgram(new Connection("http://127.0.0.1:8899"))
-  .coder.events;
-
 // sha256("anchor:event")[..8], the prefix of every `emit_cpi!` instruction.
-const EVENT_IX_TAG = Buffer.from("e445a52e51cb9a1d", "hex");
+const EVENT_IX_TAG = new Uint8Array([228, 69, 165, 46, 81, 203, 154, 29]);
 
-/** Decodes an `emit_cpi!` event through the shipped IDL. */
-export function findEvent<N extends keyof DlmmProEvent>(
+/** Decodes the `emit_cpi!` event with `discriminator` through its generated decoder. */
+export function findEvent<T>(
   meta: TransactionMetadata,
-  name: N,
-): DlmmProEvent[N] {
+  discriminator: ReadonlyUint8Array,
+  decoder: Decoder<T>,
+): T {
   for (const batch of meta.innerInstructions()) {
     for (const inner of batch) {
-      const data = Buffer.from(inner.instruction().data());
-      if (!data.subarray(0, 8).equals(EVENT_IX_TAG)) {
-        continue;
-      }
-      const event = eventCoder.decode(data.subarray(8).toString("base64"));
-      if (event?.name === name) {
-        return event.data as DlmmProEvent[N];
+      const data = inner.instruction().data();
+      if (
+        containsBytes(data, EVENT_IX_TAG, 0) &&
+        containsBytes(data, discriminator, EVENT_IX_TAG.length)
+      ) {
+        return decoder.decode(data, EVENT_IX_TAG.length);
       }
     }
   }
-  throw new Error(`event "${name}" not emitted`);
+  throw new Error("event not emitted");
 }
 
-export function sendTransactionExpectingError(
+export async function sendTransactionExpectingError(
   svm: LiteSVM,
-  tx: Transaction,
-  signers: Keypair[],
+  instructions: readonly Instruction[],
+  payer: TransactionSigner,
   message: string,
-): void {
+): Promise<void> {
   try {
-    sendTransaction(svm, tx, signers);
+    await sendTransaction(svm, instructions, payer);
   } catch (error) {
     const text = error instanceof Error ? error.message : String(error);
     if (text.includes(message)) {
@@ -134,7 +154,7 @@ export function warpToTime(svm: LiteSVM, unixTimestamp: bigint): void {
   svm.setClock(clock);
 }
 
-export function accountExists(svm: LiteSVM, address: PublicKey): boolean {
+export function accountExists(svm: LiteSVM, address: Address): boolean {
   const account = svm.getAccount(address);
-  return !!account && account.data.length > 0;
+  return account.exists && account.data.length > 0;
 }

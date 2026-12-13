@@ -1,4 +1,3 @@
-import BN from "bn.js";
 import {
   safeAdd,
   tryCastU64,
@@ -14,16 +13,16 @@ export type TickFeeGrowth = Pick<
 >;
 
 export type FeeGrowthInside = {
-  feeGrowthInsideX: BN;
-  feeGrowthInsideY: BN;
+  feeGrowthInsideX: bigint;
+  feeGrowthInsideY: bigint;
 };
 
 export type PendingFees = {
-  feeX: BN;
-  feeY: BN;
+  feeX: bigint;
+  feeY: bigint;
 };
 
-export function positionTotalLiquidity(position: DecodedPosition): BN {
+export function positionTotalLiquidity(position: DecodedPosition): bigint {
   return safeAdd(
     safeAdd(
       position.permanentLockedLiquidity,
@@ -46,14 +45,14 @@ export function getFeeGrowthInside(args: {
   tickLowerId: number;
   tickUpper: TickFeeGrowth;
   tickUpperId: number;
-  feeGrowthGlobalX: BN;
-  feeGrowthGlobalY: BN;
+  feeGrowthGlobalX: bigint;
+  feeGrowthGlobalY: bigint;
 }): FeeGrowthInside {
   const { tickLower, tickUpper, feeGrowthGlobalX, feeGrowthGlobalY } = args;
 
-  let belowX: BN;
-  let belowY: BN;
-  if (tickLower.liquidityGross.isZero()) {
+  let belowX: bigint;
+  let belowY: bigint;
+  if (tickLower.liquidityGross === 0n) {
     belowX = feeGrowthGlobalX;
     belowY = feeGrowthGlobalY;
   } else if (args.tickCurrentId < args.tickLowerId) {
@@ -72,11 +71,11 @@ export function getFeeGrowthInside(args: {
     belowY = tickLower.feeGrowthOutsideY;
   }
 
-  let aboveX: BN;
-  let aboveY: BN;
-  if (tickUpper.liquidityGross.isZero()) {
-    aboveX = new BN(0);
-    aboveY = new BN(0);
+  let aboveX: bigint;
+  let aboveY: bigint;
+  if (tickUpper.liquidityGross === 0n) {
+    aboveX = 0n;
+    aboveY = 0n;
   } else if (args.tickCurrentId < args.tickUpperId) {
     aboveX = tickUpper.feeGrowthOutsideX;
     aboveY = tickUpper.feeGrowthOutsideY;
@@ -116,8 +115,8 @@ export function getPendingFees(
   feeGrowthInside: FeeGrowthInside,
 ): PendingFees {
   const liquidity = positionTotalLiquidity(position);
-  const delta = (inside: BN, checkpoint: BN): BN =>
-    liquidity.mul(wrappingSub(inside, checkpoint, U128_MAX)).shrn(64);
+  const delta = (inside: bigint, checkpoint: bigint): bigint =>
+    (liquidity * wrappingSub(inside, checkpoint, U128_MAX)) >> 64n;
   return {
     feeX: safeAdd(
       position.feePendingX,

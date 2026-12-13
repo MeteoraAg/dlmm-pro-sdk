@@ -1,7 +1,6 @@
-import type { Program } from "@coral-xyz/anchor";
-import type { Commitment, Connection, PublicKey } from "@solana/web3.js";
-import { createDlmmProProgram } from "./helpers/create_program";
-import type { DlmmPro } from "./idl/dlmm-pro/dlmm_pro";
+import type { Address } from "@solana/kit";
+import { DLMM_PRO_PROGRAM_ADDRESS } from "./generated";
+import type { DlmmProRpc } from "./helpers/account_reads";
 import {
   LimitOrderService,
   PoolService,
@@ -11,9 +10,8 @@ import {
 } from "./services";
 
 export interface DlmmProProvider {
-  readonly connection: Connection;
-  readonly commitment: Commitment;
-  readonly program: Program<DlmmPro>;
+  readonly rpc: DlmmProRpc;
+  readonly programAddress: Address;
 }
 
 export interface DlmmProClientContext extends DlmmProProvider {
@@ -21,23 +19,21 @@ export interface DlmmProClientContext extends DlmmProProvider {
 }
 
 export class DlmmProClient implements DlmmProClientContext {
-  readonly connection: Connection;
-  readonly commitment: Commitment;
-  readonly program: Program<DlmmPro>;
+  readonly rpc: DlmmProRpc;
+  readonly programAddress: Address;
   readonly state: StateService;
   readonly limitOrder: LimitOrderService;
   readonly pool: PoolService;
   readonly position: PositionService;
   readonly reward: RewardService;
 
+  /** Reads use the default commitment of `rpc`. */
   constructor(
-    connection: Connection,
-    commitment: Commitment = "confirmed",
-    programId?: PublicKey,
+    rpc: DlmmProRpc,
+    programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
   ) {
-    this.connection = connection;
-    this.commitment = commitment;
-    this.program = createDlmmProProgram(connection, programId);
+    this.rpc = rpc;
+    this.programAddress = programAddress;
     this.state = new StateService(this);
     this.limitOrder = new LimitOrderService(this);
     this.pool = new PoolService(this);

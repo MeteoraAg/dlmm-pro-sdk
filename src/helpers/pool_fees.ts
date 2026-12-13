@@ -5,12 +5,13 @@ import {
   MAX_REFERENCE_AGE,
 } from "../constants";
 import { PoolError } from "../errors";
+import type { DynamicFeeParameters, PoolFeeParameters } from "../generated";
 import {
   calculateTradingFeeNumerator,
   variableFeeControlForCap,
   volatilityAccumulatorForPriceChange,
 } from "../math/dynamic_fee_math";
-import type { DynamicFeeParameters, PoolFeeParameters } from "../types";
+import type { NullableOptions } from "../types";
 import { assertNonZeroU16, assertU24, isIntegerIn } from "./validation";
 
 export const DYNAMIC_FEE_FILTER_PERIOD = 10;
@@ -36,7 +37,7 @@ export function validateDynamicFeeParameters(
     );
   }
   // references reset after MAX_REFERENCE_AGE, so a longer decay period is unreachable
-  if (params.decayPeriod > MAX_REFERENCE_AGE.toNumber()) {
+  if (params.decayPeriod > Number(MAX_REFERENCE_AGE)) {
     throw PoolError.invalidParameters(
       "decayPeriod must be <= MAX_REFERENCE_AGE",
     );
@@ -56,7 +57,7 @@ export function validateDynamicFeeParameters(
     params.variableFeeControl,
     params.maxVolatilityAccumulator,
   );
-  if (maxVariableFeeNumerator.gt(MAX_FEE_NUMERATOR)) {
+  if (maxVariableFeeNumerator > MAX_FEE_NUMERATOR) {
     throw PoolError.invalidParameters(
       "variableFeeControl * maxVolatilityAccumulator must not exceed MAX_FEE_NUMERATOR",
     );
@@ -74,9 +75,7 @@ export function getDynamicFeeParams(
       options?.maxPriceChangeBps ?? DYNAMIC_FEE_MAX_PRICE_CHANGE_BPS,
     );
   // 20% of baseFeeBps
-  const maxDynamicFeeNumerator = bpsToFeeNumerator(baseFeeBps)
-    .muln(20)
-    .divn(100);
+  const maxDynamicFeeNumerator = (bpsToFeeNumerator(baseFeeBps) * 20n) / 100n;
   const params: DynamicFeeParameters = {
     maxVolatilityAccumulator,
     variableFeeControl: variableFeeControlForCap(
@@ -92,7 +91,9 @@ export function getDynamicFeeParams(
   return params;
 }
 
-export function validatePoolFeeParameters(poolFees: PoolFeeParameters): void {
+export function validatePoolFeeParameters(
+  poolFees: NullableOptions<PoolFeeParameters>,
+): void {
   validateBaseFeeConfig(poolFees.baseFeeParameter);
   if (poolFees.dynamicFeeParameter) {
     validateDynamicFeeParameters(poolFees.dynamicFeeParameter);

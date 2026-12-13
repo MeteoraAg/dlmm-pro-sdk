@@ -1,16 +1,12 @@
-import type { Commitment, Connection, PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
+import type { Address } from "@solana/kit";
 import { PoolError } from "../errors";
-import { readClock } from "../helpers/account_reads";
+import type { PoolActivationInfoParameters } from "../generated";
+import { readClock, type DlmmProRpc } from "../helpers/account_reads";
 import {
   tryCastActivationMode,
   tryCastActivationType,
 } from "../math/safe_math";
-import {
-  ActivationMode,
-  ActivationType,
-  type PoolActivationInfoParameters,
-} from "../types";
+import { ActivationMode, ActivationType } from "../types";
 import { ActivationBondingCurveHandler } from "./activation_bonding_curve";
 import { ActivationOpenHandler } from "./activation_open";
 import { ActivationTimeBasedHandler } from "./activation_time_based";
@@ -20,12 +16,12 @@ export * from "./activation_open";
 export * from "./activation_time_based";
 
 export type ActivationInitializeContext = {
-  activationPoint: BN;
-  currentPoint: BN;
+  activationPoint: bigint;
+  currentPoint: bigint;
   activationType: ActivationType;
-  initSqrtPrice: BN;
+  initSqrtPrice: bigint;
   tickSpacing: number;
-  whitelistedAddLiquidity: PublicKey;
+  whitelistedAddLiquidity: Address;
 };
 
 export type ActivationHandler =
@@ -35,20 +31,19 @@ export type ActivationHandler =
 
 export function getCurrentPoint(
   activationType: number,
-  slot: BN,
-  timestamp: BN,
-): BN {
+  slot: bigint,
+  timestamp: bigint,
+): bigint {
   return tryCastActivationType(activationType) === ActivationType.Slot
     ? slot
     : timestamp;
 }
 
 export async function getCurrentPointNumber(
-  connection: Connection,
+  rpc: DlmmProRpc,
   activationType: number,
-  commitment?: Commitment,
-): Promise<BN> {
-  const clock = await readClock(connection, commitment);
+): Promise<bigint> {
+  const clock = await readClock(rpc);
   return getCurrentPoint(activationType, clock.slot, clock.timestamp);
 }
 
@@ -68,8 +63,8 @@ export function getActivationHandler(
 
 export function validateActivationCombination(
   activationModes: ActivationMode[],
-  activationPoint: BN,
-  currentPoint: BN,
+  activationPoint: bigint,
+  currentPoint: bigint,
 ): void {
   const [first, second] = activationModes;
   const allowed =
@@ -86,7 +81,7 @@ export function validateActivationCombination(
   }
 
   if (!activationModes.includes(ActivationMode.TimeBased)) {
-    if (!activationPoint.eq(currentPoint)) {
+    if (activationPoint !== currentPoint) {
       throw PoolError.invalidParameters(
         "activationPoint must equal currentPoint without a TimeBased mode",
       );

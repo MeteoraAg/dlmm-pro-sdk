@@ -1,4 +1,4 @@
-import { BN } from "@coral-xyz/anchor";
+import { lamports } from "@solana/kit";
 import { describe, expect, it } from "vitest";
 import {
   ActionGroup,
@@ -9,7 +9,7 @@ import {
 } from "../src";
 import {
   createFundedMarket,
-  createSvmConnection,
+  createSvmRpc,
   initializeCircuitBreaker,
   initializeStaticPool,
   initializeSVM,
@@ -21,11 +21,9 @@ import {
 describe("circuit breaker", () => {
   it("reads the action groups the program has disabled", async () => {
     const svm = initializeSVM();
-    const connection = createSvmConnection(svm);
-    const client = new DlmmProClient(connection);
+    const client = new DlmmProClient(createSvmRpc(svm));
     const market = await createFundedMarket({
       svm,
-      client,
       permissions: [
         OperatorPermission.CreateConfigKey,
         OperatorPermission.CircuitBreaker,
@@ -35,18 +33,18 @@ describe("circuit breaker", () => {
 
     expect(await client.state.fetchCircuitBreaker()).toBeNull();
     // With lamports the pool authority exists, as a system account.
-    svm.airdrop(derivePoolAuthority(), 1_000_000n);
+    svm.airdrop(await derivePoolAuthority(), lamports(1_000_000n));
     expect(await client.state.fetchCircuitBreaker()).toBeNull();
     expect(isActionEnabled(null, ActionGroup.Swap)).toBe(true);
 
-    await initializeCircuitBreaker(svm, connection, market.operator);
+    await initializeCircuitBreaker(svm, market.operator);
     const initialized = await client.state.fetchCircuitBreaker();
-    expect(initialized!.disabledActions.toString()).toBe("0");
+    expect(initialized!.disabledActions).toBe(0n);
     expect(isActionEnabled(initialized, ActionGroup.Swap)).toBe(true);
 
-    await setCircuitBreaker(svm, connection, {
+    await setCircuitBreaker(svm, {
       signer: market.operator,
-      disabledActions: new BN(1).shln(ActionGroup.Swap),
+      disabledActions: 1n << BigInt(ActionGroup.Swap),
       expectedNonce: initialized!.nonce,
     });
     const circuitBreaker = await client.state.fetchCircuitBreaker();
@@ -58,16 +56,16 @@ describe("circuit breaker", () => {
     // Adding liquidity still goes through; the swap does not.
     await seedPoolLiquidity(svm, client, market, pool);
     await expect(
-      pushPrice(svm, client, market, pool, "up", new BN(1_000)),
+      pushPrice(svm, client, market, pool, "up", 1_000n),
     ).rejects.toThrow("ActionDisabled");
 
-    await setCircuitBreaker(svm, connection, {
+    await setCircuitBreaker(svm, {
       signer: market.operator,
-      disabledActions: new BN(1).shln(ActionGroup.AddLiquidity),
+      disabledActions: 1n << BigInt(ActionGroup.AddLiquidity),
       expectedNonce: circuitBreaker!.nonce,
     });
     // The other way round: the swap goes through; adding liquidity does not.
-    await pushPrice(svm, client, market, pool, "up", new BN(1_000));
+    await pushPrice(svm, client, market, pool, "up", 1_000n);
     await expect(seedPoolLiquidity(svm, client, market, pool)).rejects.toThrow(
       "ActionDisabled",
     );

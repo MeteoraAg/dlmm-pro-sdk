@@ -1,9 +1,8 @@
-import { BN } from "@coral-xyz/anchor";
 import { describe, expect, it } from "vitest";
 import { deriveOracle, DlmmProClient } from "../src";
 import {
   createFundedMarket,
-  createSvmConnection,
+  createSvmRpc,
   initializeStaticPool,
   initializeSVM,
   pushPrice,
@@ -14,39 +13,43 @@ import {
 
 describe("oracle", () => {
   const svm = initializeSVM();
-  const client = new DlmmProClient(createSvmConnection(svm));
+  const client = new DlmmProClient(createSvmRpc(svm));
 
   it("grows the observation buffer and records samples after swaps", async () => {
     warpToTime(svm, 1_700_000_000n);
 
-    const market = await createFundedMarket({ svm, client });
+    const market = await createFundedMarket({ svm });
     const pool = await initializeStaticPool(svm, client, market);
     await seedPoolLiquidity(svm, client, market, pool);
 
-    const oracle = deriveOracle(pool);
+    const oracle = await deriveOracle(pool);
     const header = await client.state.fetchOracle(oracle);
-    expect(header.pool.toBase58()).toBe(pool.toBase58());
+    expect(header.pool).toBe(pool);
     expect(header.idx).toBe(0);
 
-    await pushPrice(svm, client, market, pool, "up", new BN(5_000));
+    await pushPrice(svm, client, market, pool, "up", 5_000n);
 
     warpToTime(svm, 1_700_000_020n);
-    await pushPrice(svm, client, market, pool, "down", new BN(5_000));
+    await pushPrice(svm, client, market, pool, "down", 5_000n);
 
-    const sizeBefore = svm.getAccount(oracle)!.data.length;
-    const { tx } = await client.pool.increaseOracleLength({
+    const oracleSize = () => {
+      const account = svm.getAccount(oracle);
+      return account.exists ? account.data.length : 0;
+    };
+    const sizeBefore = oracleSize();
+    const { instructions } = await client.pool.increaseOracleLength({
       pool,
-      payer: market.payer.publicKey,
+      payer: market.payer,
       lengthToAdd: 4,
     });
-    sendTransaction(svm, tx, [market.payer]);
+    await sendTransaction(svm, instructions, market.payer);
 
-    expect(svm.getAccount(oracle)!.data.length).toBeGreaterThan(sizeBefore);
+    expect(oracleSize()).toBeGreaterThan(sizeBefore);
 
     const observations = await client.state.decodeObservations(oracle);
     expect(observations.length).toBe(5);
     expect(
-      observations.some((sample) => !sample.lastUpdatedTimestamp.isZero()),
+      observations.some((sample) => sample.lastUpdatedTimestamp !== 0n),
     ).toBe(true);
   });
 });
