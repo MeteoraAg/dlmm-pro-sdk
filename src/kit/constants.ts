@@ -13,6 +13,7 @@ function idlConstant(name: string): string {
 export const ACCESS_REGISTRY_PROGRAM_ADDRESS = address(
   AccessRegistryIDL.address,
 );
+/** The all-zero address, which the program stores for a key that is not set. */
 export const DEFAULT_ADDRESS = address("11111111111111111111111111111111");
 export const NATIVE_MINT = address(
   "So11111111111111111111111111111111111111112",
