@@ -199,8 +199,9 @@ const client = new DlmmProClient(rpc);
   also wraps the shortfall of the amount being paid from the owner's lamports
   and closes the owner's wrapped-SOL account at the end, so the owner signs.
   A delegate withdrawing native SOL leaves that account open. An account
-  passed explicitly is used as is. `initializeLaunchPool` wraps 1 lamport when
-  its SOL proof account is empty.
+  passed explicitly is used as is, unless it is that associated token
+  account. `initializeLaunchPool` wraps 1 lamport when its SOL proof account
+  is empty.
 - Builders read the accounts they need (pool, mints, transfer-hook accounts)
   at the default commitment of `rpc`, which is `confirmed` for
   `createSolanaRpc`.
@@ -301,8 +302,11 @@ const instruction = getIncreaseOracleLengthInstruction(
 
 const pools = await fetchAllPool(rpc, [poolA, poolB]);
 
-if (identifyDlmmProInstruction(instruction) === DlmmProInstruction.Swap) {
-  const { accounts, data } = parseSwapInstruction(instruction);
+if (
+  identifyDlmmProInstruction(instruction) ===
+  DlmmProInstruction.IncreaseOracleLength
+) {
+  const { accounts, data } = parseIncreaseOracleLengthInstruction(instruction);
 }
 ```
 
@@ -320,6 +324,11 @@ if (identifyDlmmProInstruction(instruction) === DlmmProInstruction.Swap) {
   and a Kit `Option` or `null` in the generated builders.
 - The generated `fetch` and `decode` functions do not check the account's
   owner or its discriminator. `client.state` checks both.
+- The `identify` and `parse` functions do not check an instruction's
+  `programAddress`; check it before parsing. An optional account that was left
+  out holds the program address, and a parser returns `undefined` for it only
+  when that is `DLMM_PRO_PROGRAM_ADDRESS`. For another deployment, compare the
+  account's address with `instruction.programAddress`.
 - An `emit_cpi!` event is the data of an inner instruction: 8 bytes of Anchor's
   event tag, then the event's discriminator and fields. Decode it with
   `get<Name>EventDecoder().decode(data, 8)`.

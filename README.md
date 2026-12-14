@@ -44,6 +44,7 @@ import {
   assertIsTransactionWithBlockhashLifetime,
   createSolanaRpcSubscriptions,
   createTransactionMessage,
+  generateKeyPairSigner,
   pipe,
   sendAndConfirmTransactionFactory,
   setTransactionMessageFeePayerSigner,
