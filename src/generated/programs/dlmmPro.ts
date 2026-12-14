@@ -2027,12 +2027,12 @@ export type DlmmProPluginPdas = {
   operator: typeof findOperatorPda;
   createStaticConfigConfig: typeof findCreateStaticConfigConfigPda;
   poolAuthority: typeof findPoolAuthorityPda;
-  tickArrayBitmapExtension: typeof findTickArrayBitmapExtensionPda;
   oracle: typeof findOraclePda;
   reserveX: typeof findReserveXPda;
   reserveY: typeof findReserveYPda;
   rewardVault: typeof findRewardVaultPda;
   tickArray: typeof findTickArrayPda;
+  tickArrayBitmapExtension: typeof findTickArrayBitmapExtensionPda;
   limitOrder: typeof findLimitOrderPda;
   position: typeof findPositionPda;
 };
@@ -2473,11 +2473,6 @@ export function dlmmProProgram(
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),
-          tickArrayBitmapExtension: (seeds, pdaConfig) =>
-            findTickArrayBitmapExtensionPda(seeds, {
-              programAddress:
-                pdaConfig?.programAddress ?? config.programAddress,
-            }),
           oracle: (seeds, pdaConfig) =>
             findOraclePda(seeds, {
               programAddress:
@@ -2500,6 +2495,11 @@ export function dlmmProProgram(
             }),
           tickArray: (seeds, pdaConfig) =>
             findTickArrayPda(seeds, {
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          tickArrayBitmapExtension: (seeds, pdaConfig) =>
+            findTickArrayBitmapExtensionPda(seeds, {
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),

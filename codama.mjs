@@ -12,6 +12,7 @@ import {
   setFixedAccountSizesVisitor,
   setInstructionAccountDefaultValuesVisitor,
   transformU8ArraysToBytesVisitor,
+  updateInstructionsVisitor,
 } from "codama";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
@@ -28,6 +29,26 @@ for (const account of initializeReward.accounts) {
   for (const seed of account.pda?.seeds ?? []) {
     if (seed.kind === "arg" && seed.path === "reward_index") {
       seed.path = "index";
+    }
+  }
+}
+
+// Anchor writes the legacy token program into the seeds of the position NFT
+// account. The program creates it under `token_program`, which is Token 2022.
+const openPosition = idl.instructions.find(
+  (instruction) => instruction.name === "open_position",
+);
+const nftAccount = openPosition.accounts.find(
+  (account) => account.name === "nft_account",
+);
+nftAccount.pda.seeds[1] = { kind: "account", path: "token_program" };
+
+// An optional account that is left out is absent, in the async builders as in
+// the sync ones, so none of them is derived from its seeds.
+for (const instruction of idl.instructions) {
+  for (const account of instruction.accounts) {
+    if (account.optional) {
+      delete account.pda;
     }
   }
 }
@@ -49,6 +70,15 @@ codama.update(
   ),
 );
 codama.update(transformU8ArraysToBytesVisitor());
+// The program checks at run time that this account signed, and only for a
+// config that names an authority.
+codama.update(
+  updateInstructionsVisitor({
+    initializePoolWithStaticConfig: {
+      accounts: { poolCreatorAuthority: { isSigner: "either" } },
+    },
+  }),
+);
 
 await codama.accept(
   renderVisitor(root, {

@@ -40,12 +40,7 @@ import {
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/kit/program-client-core";
-import {
-  findOraclePda,
-  findReserveXPda,
-  findReserveYPda,
-  findTickArrayBitmapExtensionPda,
-} from "../pdas";
+import { findOraclePda, findReserveXPda, findReserveYPda } from "../pdas";
 import { DLMM_PRO_PROGRAM_ADDRESS } from "../programs";
 import {
   getInitializePoolWithDynamicParametersDecoder,
@@ -485,18 +480,6 @@ export async function getInitializeLaunchPoolInstructionAsync<
   const args = { ...input };
 
   // Resolve default values.
-  if (!accounts.tickArrayBitmapExtension.value) {
-    accounts.tickArrayBitmapExtension.value =
-      await findTickArrayBitmapExtensionPda(
-        {
-          pool: getAddressFromResolvedInstructionAccount(
-            "pool",
-            accounts.pool.value,
-          ),
-        },
-        { programAddress },
-      );
-  }
   if (!accounts.oracle.value) {
     accounts.oracle.value = await findOraclePda(
       {

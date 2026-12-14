@@ -29,6 +29,7 @@ import {
   type InstructionWithAccounts,
   type InstructionWithData,
   type ReadonlyAccount,
+  type ReadonlySignerAccount,
   type ReadonlyUint8Array,
   type WritableAccount,
   type WritableSignerAccount,
@@ -42,12 +43,7 @@ import {
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/kit/program-client-core";
-import {
-  findOraclePda,
-  findReserveXPda,
-  findReserveYPda,
-  findTickArrayBitmapExtensionPda,
-} from "../pdas";
+import { findOraclePda, findReserveXPda, findReserveYPda } from "../pdas";
 import { DLMM_PRO_PROGRAM_ADDRESS } from "../programs";
 
 export const INITIALIZE_POOL_WITH_STATIC_CONFIG_DISCRIMINATOR: ReadonlyUint8Array =
@@ -205,8 +201,9 @@ export type InitializePoolWithStaticConfigAsyncInput<
   TAccountTokenBadgeY extends InstructionAccountInput = InstructionAccountInput,
   TAccountCreator extends InstructionAccountInput = InstructionAccountInput,
   TAccountPayer extends InstructionSignerInput = InstructionSignerInput,
-  TAccountPoolCreatorAuthority extends InstructionAccountInput =
-    InstructionAccountInput,
+  TAccountPoolCreatorAuthority extends
+    InstructionAccountInput | InstructionSignerInput =
+    InstructionAccountInput | InstructionSignerInput,
   TAccountTokenXProgram extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountTokenYProgram extends InstructionAccountInput =
@@ -264,7 +261,8 @@ export async function getInitializePoolWithStaticConfigInstructionAsync<
   TAccountTokenBadgeY extends InstructionAccountInput,
   TAccountCreator extends InstructionAccountInput,
   TAccountPayer extends InstructionSignerInput,
-  TAccountPoolCreatorAuthority extends InstructionAccountInput,
+  TAccountPoolCreatorAuthority extends
+    InstructionAccountInput | InstructionSignerInput,
   TAccountTokenXProgram extends InstructionAccountInput,
   TAccountTokenYProgram extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
@@ -353,7 +351,13 @@ export async function getInitializePoolWithStaticConfigInstructionAsync<
     >,
     ResolvedInstructionAccountMeta<
       TAccountPoolCreatorAuthority,
-      InstructionAccountInputAddress<TAccountPoolCreatorAuthority>
+      InstructionAccountInputAddress<TAccountPoolCreatorAuthority>,
+      ReadonlySignerAccount<
+        InstructionAccountInputAddress<TAccountPoolCreatorAuthority>
+      > &
+        AccountSignerMeta<
+          InstructionAccountInputAddress<TAccountPoolCreatorAuthority>
+        >
     >,
     ResolvedInstructionAccountMeta<
       TAccountTokenXProgram,
@@ -441,7 +445,7 @@ export async function getInitializePoolWithStaticConfigInstructionAsync<
     payer: { value: input.payer ?? null, isSigner: true, isWritable: true },
     poolCreatorAuthority: {
       value: input.poolCreatorAuthority ?? null,
-      isSigner: false,
+      isSigner: "either",
       isWritable: false,
     },
     tokenXProgram: {
@@ -479,18 +483,6 @@ export async function getInitializePoolWithStaticConfigInstructionAsync<
   const args = { ...input };
 
   // Resolve default values.
-  if (!accounts.tickArrayBitmapExtension.value) {
-    accounts.tickArrayBitmapExtension.value =
-      await findTickArrayBitmapExtensionPda(
-        {
-          pool: getAddressFromResolvedInstructionAccount(
-            "pool",
-            accounts.pool.value,
-          ),
-        },
-        { programAddress },
-      );
-  }
   if (!accounts.oracle.value) {
     accounts.oracle.value = await findOraclePda(
       {
@@ -626,7 +618,13 @@ export async function getInitializePoolWithStaticConfigInstructionAsync<
     >,
     ResolvedInstructionAccountMeta<
       TAccountPoolCreatorAuthority,
-      InstructionAccountInputAddress<TAccountPoolCreatorAuthority>
+      InstructionAccountInputAddress<TAccountPoolCreatorAuthority>,
+      ReadonlySignerAccount<
+        InstructionAccountInputAddress<TAccountPoolCreatorAuthority>
+      > &
+        AccountSignerMeta<
+          InstructionAccountInputAddress<TAccountPoolCreatorAuthority>
+        >
     >,
     ResolvedInstructionAccountMeta<
       TAccountTokenXProgram,
@@ -667,8 +665,9 @@ export type InitializePoolWithStaticConfigInput<
   TAccountTokenBadgeY extends InstructionAccountInput = InstructionAccountInput,
   TAccountCreator extends InstructionAccountInput = InstructionAccountInput,
   TAccountPayer extends InstructionSignerInput = InstructionSignerInput,
-  TAccountPoolCreatorAuthority extends InstructionAccountInput =
-    InstructionAccountInput,
+  TAccountPoolCreatorAuthority extends
+    InstructionAccountInput | InstructionSignerInput =
+    InstructionAccountInput | InstructionSignerInput,
   TAccountTokenXProgram extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountTokenYProgram extends InstructionAccountInput =
@@ -726,7 +725,8 @@ export function getInitializePoolWithStaticConfigInstruction<
   TAccountTokenBadgeY extends InstructionAccountInput,
   TAccountCreator extends InstructionAccountInput,
   TAccountPayer extends InstructionSignerInput,
-  TAccountPoolCreatorAuthority extends InstructionAccountInput,
+  TAccountPoolCreatorAuthority extends
+    InstructionAccountInput | InstructionSignerInput,
   TAccountTokenXProgram extends InstructionAccountInput,
   TAccountTokenYProgram extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
@@ -814,7 +814,13 @@ export function getInitializePoolWithStaticConfigInstruction<
   >,
   ResolvedInstructionAccountMeta<
     TAccountPoolCreatorAuthority,
-    InstructionAccountInputAddress<TAccountPoolCreatorAuthority>
+    InstructionAccountInputAddress<TAccountPoolCreatorAuthority>,
+    ReadonlySignerAccount<
+      InstructionAccountInputAddress<TAccountPoolCreatorAuthority>
+    > &
+      AccountSignerMeta<
+        InstructionAccountInputAddress<TAccountPoolCreatorAuthority>
+      >
   >,
   ResolvedInstructionAccountMeta<
     TAccountTokenXProgram,
@@ -901,7 +907,7 @@ export function getInitializePoolWithStaticConfigInstruction<
     payer: { value: input.payer ?? null, isSigner: true, isWritable: true },
     poolCreatorAuthority: {
       value: input.poolCreatorAuthority ?? null,
-      isSigner: false,
+      isSigner: "either",
       isWritable: false,
     },
     tokenXProgram: {
@@ -1033,7 +1039,13 @@ export function getInitializePoolWithStaticConfigInstruction<
     >,
     ResolvedInstructionAccountMeta<
       TAccountPoolCreatorAuthority,
-      InstructionAccountInputAddress<TAccountPoolCreatorAuthority>
+      InstructionAccountInputAddress<TAccountPoolCreatorAuthority>,
+      ReadonlySignerAccount<
+        InstructionAccountInputAddress<TAccountPoolCreatorAuthority>
+      > &
+        AccountSignerMeta<
+          InstructionAccountInputAddress<TAccountPoolCreatorAuthority>
+        >
     >,
     ResolvedInstructionAccountMeta<
       TAccountTokenXProgram,
