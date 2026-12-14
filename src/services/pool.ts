@@ -9,29 +9,28 @@ import {
   deriveReserve,
   deriveTickArray,
   deriveTickArrayBitmapExtension,
-  getTokenProgram,
   overflowsDefaultTickArrayBitmap,
   resolveInstructionHooks,
   tickIndexFromId,
   readClock,
-  readTransferFeeMint,
+  transferFeeMintReader,
   reserveTransferLegs,
   tickArrayMetas,
   validateInitializePoolWithDynamicParameters,
   validatePoolInitializationWithCollectFeeMode,
 } from "../helpers";
-import { tickIdFromSqrtPrice } from "../math";
+import { getSqrtPriceFromTickId, tickIdFromSqrtPrice } from "../math";
 import {
+  assertFeeLimit,
   assertNonZeroU16,
-  assertOptionalU16,
   assertTickIdLimit,
   assertU64,
 } from "../helpers/validation";
 import {
+  calculateTransferFeeIncludedAmount,
   quoteExactIn,
   quotePartialFill,
   tickArraysForSwap,
-  type QuoteExactInParams,
   type QuoteExactInResult,
   type QuotePartialFillResult,
 } from "../quote";
@@ -184,7 +183,13 @@ export class PoolService extends DlmmProProgram {
   async quoteExactIn(
     params: QuoteExactInRequest,
   ): Promise<QuoteExactInResponse> {
-    const { quoteParams, ...accounts } = await this.fetchQuoteParams(params);
+    const poolAccounts = await this.state.fetchPoolAndTickArrayBitmapExtension(
+      params.pool,
+    );
+    const { quoteParams, ...accounts } = await this.fetchQuoteParams(
+      params,
+      poolAccounts,
+    );
     return { quote: quoteExactIn(quoteParams), ...accounts };
   }
 
@@ -193,83 +198,16 @@ export class PoolService extends DlmmProProgram {
     params: QuotePartialFillRequest,
   ): Promise<QuotePartialFillResponse> {
     const { tickIdLimit } = params;
+    const poolAccounts = await this.state.fetchPoolAndTickArrayBitmapExtension(
+      params.pool,
+    );
     const { quoteParams, ...accounts } = await this.fetchQuoteParams(
       params,
-      tickIdLimit,
+      poolAccounts,
     );
     return {
       quote: quotePartialFill({ ...quoteParams, tickIdLimit }),
       ...accounts,
-    };
-  }
-
-  private async fetchQuoteParams(
-    params: QuoteExactInRequest,
-    tickIdLimit?: number | null,
-  ): Promise<QuotedSwapAccounts & { quoteParams: QuoteExactInParams }> {
-    const { swapForY } = params;
-    const { pool, extensions } = await this.state.fetchPoolWithExtensions(
-      params.pool,
-    );
-    const extensionAddress = deriveTickArrayBitmapExtension(
-      params.pool,
-      this.programId,
-    );
-    const extensionState =
-      pool.isBitmapExtensionInitialized === 1
-        ? await this.state.fetchTickArrayBitmapExtension(extensionAddress)
-        : null;
-    const selection = tickArraysForSwap({
-      pool: params.pool,
-      poolState: pool,
-      extensionState,
-      swapForY,
-      tickIdLimit,
-      maxTickArrays: params.maxTickArrays,
-      programId: this.programId,
-    });
-    const [tickArrays, inputMint, outputMint, clock] = await Promise.all([
-      this.state.fetchTickArraysWithTicks(selection.tickArrays, {
-        withReward: extensions.rewards !== undefined,
-      }),
-      readTransferFeeMint(
-        this.connection,
-        swapForY ? pool.tokenXMint : pool.tokenYMint,
-        this.commitment,
-      ),
-      readTransferFeeMint(
-        this.connection,
-        swapForY ? pool.tokenYMint : pool.tokenXMint,
-        this.commitment,
-      ),
-      readClock(this.connection, this.commitment),
-    ]);
-
-    return {
-      quoteParams: {
-        poolAddress: params.pool,
-        pool,
-        poolActivation: extensions.activation ?? null,
-        tickArrays: tickArrays.map(({ tickArray, ticks }) => ({
-          pool: tickArray.pool,
-          tickIndex: tickArray.tickIndex,
-          ticks,
-        })),
-        bitmapExtension: extensionState,
-        inputAmount: params.inputAmount,
-        swapForY,
-        hasReferral: params.hasReferral ?? false,
-        swapper: params.swapper ?? null,
-        currentSlot: clock.slot,
-        currentTimestamp: clock.timestamp,
-        epoch: clock.epoch,
-        inputMint,
-        outputMint,
-      },
-      tickArrays: selection.tickArrays,
-      tickArrayBitmapExtension: selection.requiresBitmapExtension
-        ? extensionAddress
-        : null,
     };
   }
 
@@ -278,7 +216,10 @@ export class PoolService extends DlmmProProgram {
     params: InitializePoolWithStaticConfigParams,
   ): Promise<InitializePoolResult> {
     this.assertDistinctMints(params.tokenXMint, params.tokenYMint);
-    const staticConfig = await this.state.fetchStaticConfig(params.config);
+    const [staticConfig, tokenPrograms] = await Promise.all([
+      this.state.fetchStaticConfig(params.config),
+      this.tokenPrograms(params),
+    ]);
     validatePoolInitializationWithCollectFeeMode(
       staticConfig.collectFeeMode,
       params.tokenYMint,
@@ -291,9 +232,10 @@ export class PoolService extends DlmmProProgram {
       params.tokenYMint,
       this.programId,
     );
-    const accounts = await this.initializePoolAccounts(
+    const accounts = this.initializePoolAccounts(
       pool,
       params,
+      tokenPrograms,
       params.initialSqrtPrice,
       staticConfig.tickSpacing,
     );
@@ -329,11 +271,14 @@ export class PoolService extends DlmmProProgram {
     params: InitializePoolWithDynamicConfigParams,
   ): Promise<InitializePoolResult> {
     this.assertDistinctMints(params.tokenXMint, params.tokenYMint);
-    await validateInitializePoolWithDynamicParameters(
-      this.connection,
-      params.parameters,
-      this.commitment,
-    );
+    const [tokenPrograms] = await Promise.all([
+      this.tokenPrograms(params),
+      validateInitializePoolWithDynamicParameters(
+        this.connection,
+        params.parameters,
+        this.commitment,
+      ),
+    ]);
     validatePoolInitializationWithCollectFeeMode(
       params.parameters.collectFeeMode,
       params.tokenYMint,
@@ -346,9 +291,10 @@ export class PoolService extends DlmmProProgram {
       params.tokenYMint,
       this.programId,
     );
-    const accounts = await this.initializePoolAccounts(
+    const accounts = this.initializePoolAccounts(
       pool,
       params,
+      tokenPrograms,
       params.parameters.initialSqrtPrice,
       params.parameters.tickSpacing,
     );
@@ -374,11 +320,14 @@ export class PoolService extends DlmmProProgram {
     params: InitializeLaunchPoolParams,
   ): Promise<InitializePoolResult> {
     this.assertDistinctMints(params.tokenXMint, params.tokenYMint);
-    await validateInitializePoolWithDynamicParameters(
-      this.connection,
-      params.parameters,
-      this.commitment,
-    );
+    const [tokenPrograms] = await Promise.all([
+      this.tokenPrograms(params),
+      validateInitializePoolWithDynamicParameters(
+        this.connection,
+        params.parameters,
+        this.commitment,
+      ),
+    ]);
     validatePoolInitializationWithCollectFeeMode(
       params.parameters.collectFeeMode,
       params.tokenYMint,
@@ -390,35 +339,38 @@ export class PoolService extends DlmmProProgram {
       params.tokenYMint,
       this.programId,
     );
-    const accounts = await this.initializePoolAccounts(
+    const accounts = this.initializePoolAccounts(
       pool,
       params,
+      tokenPrograms,
       params.parameters.initialSqrtPrice,
       params.parameters.tickSpacing,
     );
     // The program requires a non-zero balance in both accounts.
-    const {
-      accounts: [userTokenX, userTokenY],
-      preInstructions,
-      postInstructions,
-    } = await this.prepareTokenAccounts({
-      payer: params.payer,
-      owner: params.payer,
-      tokens: [
-        {
-          mint: params.tokenXMint,
-          tokenProgram: accounts.tokenXProgram,
-          account: params.userTokenX,
-          wrapAmount: new BN(1),
-        },
-        {
-          mint: params.tokenYMint,
-          tokenProgram: accounts.tokenYProgram,
-          account: params.userTokenY,
-          wrapAmount: new BN(1),
-        },
-      ],
-    });
+    const tokens = [
+      {
+        mint: params.tokenXMint,
+        tokenProgram: accounts.tokenXProgram,
+        account: params.userTokenX,
+        wrapAmount: new BN(1),
+      },
+      {
+        mint: params.tokenYMint,
+        tokenProgram: accounts.tokenYProgram,
+        account: params.userTokenY,
+        wrapAmount: new BN(1),
+      },
+    ];
+    const [userTokenX, userTokenY] = this.resolveTokenAccounts(
+      params.payer,
+      tokens,
+    );
+    const { preInstructions, postInstructions } =
+      await this.prepareTokenAccounts({
+        payer: params.payer,
+        owner: params.payer,
+        tokens,
+      });
 
     const tx = await this.program.methods
       .initializeLaunchPool(params.parameters)
@@ -519,25 +471,97 @@ export class PoolService extends DlmmProProgram {
     const { feeLimit } = parameters;
     this.assertSwapAmounts(parameters);
     assertTickIdLimit(parameters.tickIdLimit);
-    assertOptionalU16(
-      feeLimit.maxTransferFeeInputMintBps,
-      "feeLimit.maxTransferFeeInputMintBps",
-    );
-    assertOptionalU16(
-      feeLimit.maxTransferFeeOutputMintBps,
-      "feeLimit.maxTransferFeeOutputMintBps",
-    );
-    if (feeLimit.maxTradingFeeNumerator !== null) {
-      assertU64(
-        feeLimit.maxTradingFeeNumerator,
-        "feeLimit.maxTradingFeeNumerator",
-      );
-    }
+    assertFeeLimit(feeLimit);
     const resolved = await this.resolveSwapAccounts(params);
     const tx = await this.program.methods
       .swapPartialFill(parameters, resolved.remainingAccountsInfo)
       .accountsPartial(resolved.accounts)
       .remainingAccounts(resolved.remainingAccounts)
+      .preInstructions(resolved.preInstructions)
+      .postInstructions(resolved.postInstructions)
+      .transaction();
+
+    tx.feePayer = params.user;
+    return { tx };
+  }
+
+  /**
+   * Moves the price to the sqrt price of `tickId` with a `swapPartialFill` of
+   * the least input the program takes. A range without liquidity is crossed
+   * for free and no token moves. Liquidity or a limit order on the way takes
+   * that input and the price stops there, so quote the same limit with
+   * `quotePartialFill` to see where it ends.
+   */
+  async syncPoolPrice(params: {
+    pool: PublicKey;
+    user: PublicKey;
+    /** In `MIN_TICK_ID..=MAX_TICK_ID`; need not be a multiple of the tick spacing. */
+    tickId: number;
+  }): Promise<{ tx: Transaction }> {
+    const sqrtPrice = getSqrtPriceFromTickId(params.tickId);
+    const { pool, tickArrayBitmapExtension: extensionState } =
+      await this.state.fetchPoolAndTickArrayBitmapExtension(params.pool);
+    // On that price already, `tickCurrentId` is `tickId - 1` after a move down
+    // and `tickId` after a move up. Swapping the same way again leaves the
+    // pool as is.
+    const swapForY = pool.sqrtPrice.eq(sqrtPrice)
+      ? pool.tickCurrentId < params.tickId
+      : pool.sqrtPrice.gt(sqrtPrice);
+    const readMint = transferFeeMintReader(this.connection, this.commitment);
+    const [inputMint, { epoch }, resolved] = await Promise.all([
+      readMint(swapForY ? pool.tokenXMint : pool.tokenYMint),
+      readClock(this.connection, this.commitment),
+      this.swapAccounts(
+        {
+          pool: params.pool,
+          tokenXMint: pool.tokenXMint,
+          tokenYMint: pool.tokenYMint,
+          user: params.user,
+          swapForY,
+          // Wrapped SOL has no transfer fee, so a SOL input is the one unit.
+          wrapAmount: new BN(1),
+          readMint,
+        },
+        pool,
+      ),
+    ]);
+    const { tickArrays } = tickArraysForSwap({
+      pool: params.pool,
+      poolState: pool,
+      extensionState,
+      swapForY,
+      tickIdLimit: params.tickId,
+      programId: this.programId,
+    });
+    const tx = await this.program.methods
+      .swapPartialFill(
+        {
+          // One unit has to reach the pool after the input mint's transfer fee.
+          inputAmount: calculateTransferFeeIncludedAmount(
+            inputMint,
+            epoch,
+            new BN(1),
+          ).amount,
+          minimumOutputAmount: new BN(0),
+          tickIdLimit: params.tickId,
+          feeLimit: {
+            maxTransferFeeInputMintBps: null,
+            maxTransferFeeOutputMintBps: null,
+            maxTradingFeeNumerator: null,
+          },
+        },
+        resolved.remainingAccountsInfo,
+      )
+      .accountsPartial({
+        ...resolved.accounts,
+        tickArrayBitmapExtension: extensionState
+          ? deriveTickArrayBitmapExtension(params.pool, this.programId)
+          : null,
+      })
+      .remainingAccounts([
+        ...resolved.remainingAccounts,
+        ...tickArrayMetas(tickArrays),
+      ])
       .preInstructions(resolved.preInstructions)
       .postInstructions(resolved.postInstructions)
       .transaction();
@@ -557,19 +581,7 @@ export class PoolService extends DlmmProProgram {
   private async resolveSwapAccounts(
     params: SwapParams | SwapPartialFillParams,
   ) {
-    const poolAuthority = derivePoolAuthority(this.programId);
-    const reserveX = deriveReserve(
-      params.tokenXMint,
-      params.pool,
-      this.programId,
-    );
-    const reserveY = deriveReserve(
-      params.tokenYMint,
-      params.pool,
-      this.programId,
-    );
-    const xIsInput = params.swapForY;
-    const [pool, transferHookReferral] = await Promise.all([
+    const [pool, referralHook] = await Promise.all([
       this.state.fetchPool(params.pool),
       this.referralHook(
         params.pool,
@@ -577,85 +589,24 @@ export class PoolService extends DlmmProProgram {
         params.transferHookReferral,
       ),
     ]);
-    const tokenXProgram =
-      params.tokenXProgram ?? getTokenProgram(pool.tokenXFlag);
-    const tokenYProgram =
-      params.tokenYProgram ?? getTokenProgram(pool.tokenYFlag);
-    const {
-      accounts: [userTokenIn, userTokenOut],
-      preInstructions,
-      postInstructions,
-    } = await this.prepareTokenAccounts({
-      payer: params.user,
-      owner: params.user,
-      tokens: [
-        {
-          mint: xIsInput ? params.tokenXMint : params.tokenYMint,
-          tokenProgram: xIsInput ? tokenXProgram : tokenYProgram,
-          account: params.userTokenIn,
-          wrapAmount: params.parameters.inputAmount,
-        },
-        {
-          mint: xIsInput ? params.tokenYMint : params.tokenXMint,
-          tokenProgram: xIsInput ? tokenYProgram : tokenXProgram,
-          account: params.userTokenOut,
-        },
-      ],
-    });
-    const hooks = await resolveInstructionHooks(
-      this.connection,
-      this.commitment,
-      {
-        transferHookX: {
-          metas: params.transferHookX,
-          leg: {
-            mint: params.tokenXMint,
-            source: xIsInput ? userTokenIn : reserveX,
-            destination: xIsInput ? reserveX : userTokenOut,
-            authority: xIsInput ? params.user : poolAuthority,
-          },
-        },
-        transferHookY: {
-          metas: params.transferHookY,
-          leg: {
-            mint: params.tokenYMint,
-            source: xIsInput ? reserveY : userTokenIn,
-            destination: xIsInput ? userTokenOut : reserveY,
-            authority: xIsInput ? poolAuthority : params.user,
-          },
-        },
-        transferHookReferral,
-      },
+    const resolved = await this.swapAccounts(
+      { ...params, wrapAmount: params.parameters.inputAmount, referralHook },
+      pool,
     );
-    const tickArrayBitmapExtension =
-      params.tickArrayBitmapExtension !== undefined
-        ? params.tickArrayBitmapExtension
-        : pool.isBitmapExtensionInitialized === 1
-          ? deriveTickArrayBitmapExtension(params.pool, this.programId)
-          : null;
-
     return {
-      preInstructions,
-      postInstructions,
-      remainingAccountsInfo: hooks.remainingAccountsInfo,
+      ...resolved,
       remainingAccounts: [
-        ...hooks.remainingAccounts,
+        ...resolved.remainingAccounts,
         ...tickArrayMetas(params.tickArrays),
       ],
       accounts: {
-        pool: params.pool,
-        tickArrayBitmapExtension,
-        reserveX,
-        reserveY,
-        userTokenIn,
-        userTokenOut,
-        referral: params.referral ?? null,
-        tokenXMint: params.tokenXMint,
-        tokenYMint: params.tokenYMint,
-        oracle: deriveOracle(params.pool, this.programId),
-        user: params.user,
-        tokenXProgram,
-        tokenYProgram,
+        ...resolved.accounts,
+        tickArrayBitmapExtension:
+          params.tickArrayBitmapExtension !== undefined
+            ? params.tickArrayBitmapExtension
+            : pool.isBitmapExtensionInitialized === 1
+              ? deriveTickArrayBitmapExtension(params.pool, this.programId)
+              : null,
       },
     };
   }
@@ -707,26 +658,22 @@ export class PoolService extends DlmmProProgram {
     assertU64(minAmountX, "minAmountX");
     assertU64(minAmountY, "minAmountY");
     const [tokenXProgram, tokenYProgram] = await this.tokenPrograms(params);
-    const {
-      accounts: [receiverTokenX, receiverTokenY],
-      preInstructions,
-      postInstructions,
-    } = await this.prepareTokenAccounts({
-      payer: params.signer,
-      owner: params.signer,
-      tokens: [
-        {
-          mint: params.tokenXMint,
-          tokenProgram: tokenXProgram,
-          account: params.receiverTokenX,
-        },
-        {
-          mint: params.tokenYMint,
-          tokenProgram: tokenYProgram,
-          account: params.receiverTokenY,
-        },
-      ],
-    });
+    const tokens = [
+      {
+        mint: params.tokenXMint,
+        tokenProgram: tokenXProgram,
+        account: params.receiverTokenX,
+      },
+      {
+        mint: params.tokenYMint,
+        tokenProgram: tokenYProgram,
+        account: params.receiverTokenY,
+      },
+    ];
+    const [receiverTokenX, receiverTokenY] = this.resolveTokenAccounts(
+      params.signer,
+      tokens,
+    );
     const { reserveX, reserveY, transferHookX, transferHookY } =
       reserveTransferLegs({
         pool: params.pool,
@@ -738,14 +685,17 @@ export class PoolService extends DlmmProProgram {
         deposit: false,
         programId: this.programId,
       });
-    const hooks = await resolveInstructionHooks(
-      this.connection,
-      this.commitment,
-      {
+    const [{ preInstructions, postInstructions }, hooks] = await Promise.all([
+      this.prepareTokenAccounts({
+        payer: params.signer,
+        owner: params.signer,
+        tokens,
+      }),
+      resolveInstructionHooks(this.connection, this.commitment, {
         transferHookX: { metas: params.transferHookX, leg: transferHookX },
         transferHookY: { metas: params.transferHookY, leg: transferHookY },
-      },
-    );
+      }),
+    ]);
 
     const tx = await this.program.methods
       .claimPartnerFee(
@@ -786,14 +736,13 @@ export class PoolService extends DlmmProProgram {
     }
   }
 
-  private async initializePoolAccounts(
+  private initializePoolAccounts(
     pool: PublicKey,
     params: InitializePoolAccountParams,
+    [tokenXProgram, tokenYProgram]: [PublicKey, PublicKey],
     initialSqrtPrice: BN,
     tickSpacing: number,
-  ): Promise<InitializePoolAccounts> {
-    const [tokenXProgram, tokenYProgram] = await this.tokenPrograms(params);
-
+  ): InitializePoolAccounts {
     // Required when the initial tick sits outside the pool's inline bitmap.
     const initialTickIndex = tickIndexFromId(
       tickIdFromSqrtPrice(initialSqrtPrice),

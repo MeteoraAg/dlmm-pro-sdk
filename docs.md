@@ -12,6 +12,7 @@
   - [swap](#swap)
   - [quotePartialFill](#quotepartialfill)
   - [swapPartialFill](#swappartialfill)
+  - [syncPoolPrice](#syncpoolprice)
   - [initializePoolWithStaticConfig](#initializepoolwithstaticconfig)
   - [initializePoolWithDynamicConfig](#initializepoolwithdynamicconfig)
   - [initializeLaunchPool](#initializelaunchpool)
@@ -40,6 +41,7 @@
 
 - [Limit Order Functions](#limit-order-functions)
   - [openLimitOrder](#openlimitorder)
+  - [openCrossedLimitOrder](#opencrossedlimitorder)
   - [cancelLimitOrder](#cancellimitorder)
   - [closeLimitOrder](#closelimitorder)
   - [updateLimitOrderDelegatePermission](#updatelimitorderdelegatepermission)
@@ -54,7 +56,9 @@
 - [State Functions](#state-functions)
   - [fetchPool](#fetchpool)
   - [fetchPoolWithExtensions](#fetchpoolwithextensions)
+  - [fetchPoolAndTickArrayBitmapExtension](#fetchpoolandtickarraybitmapextension)
   - [fetchPositionArrayWithPositions](#fetchpositionarraywithpositions)
+  - [fetchPoolAndPositionArray](#fetchpoolandpositionarray)
   - [fetchTickArraysWithTicks](#fetchtickarrayswithticks)
   - [decodeLimitOrderData](#decodelimitorderdata)
   - [decodeObservations](#decodeobservations)
@@ -558,6 +562,67 @@ await sendAndConfirmTransaction(connection, tx, [user]);
 - Throws `AmountIsZero` for a zero `inputAmount`, and `InvalidParameters`
   for a `tickIdLimit` outside `MIN_TICK_ID..=MAX_TICK_ID` or a fee limit that
   does not fit its integer type.
+
+---
+
+### syncPoolPrice
+
+Builds a `swapPartialFill` that moves the price to a tick through a range
+without liquidity, without a trade.
+
+**Function**
+
+```typescript
+syncPoolPrice(params): Promise<{ tx: Transaction }>
+```
+
+**Parameters**
+
+```typescript
+params: {
+  pool: PublicKey; // Pool address
+  user: PublicKey; // Any wallet the pool lets swap
+  tickId: number; // Tick whose sqrt price the pool moves to
+}
+```
+
+**Returns**
+
+`{ tx }`. Signer: `user`.
+
+**Example**
+
+```typescript
+// Move a pool without liquidity to the price of tick -120.
+const { tx } = await client.pool.syncPoolPrice({
+  pool,
+  user: user.publicKey,
+  tickId: -120,
+});
+await sendAndConfirmTransaction(connection, tx, [user]);
+```
+
+**Notes**
+
+- The price ends on the sqrt price of `tickId`, with `tickCurrentId` at
+  `tickId - 1` when the price moved down and at `tickId` when it moved up.
+  `tickId` is in `MIN_TICK_ID..=MAX_TICK_ID` and need not be a multiple of
+  the pool's tick spacing.
+- The swap offers the least input the program takes: one unit of the token
+  sold in that direction, plus the mint's transfer fee on it. A range without
+  liquidity costs nothing to cross, so no token moves and the program emits
+  `EvtPoolUpdate`.
+- Liquidity or a limit order between the price and `tickId` takes that input
+  and the price stops there. `quotePartialFill` with the same `tickIdLimit`
+  shows where the price ends.
+- With the price already on the sqrt price of `tickId`, the transaction
+  succeeds without changing the pool.
+- The pool treats the move as a swap. `user` must be allowed to swap, and the
+  move is recorded in the oracle, counts as volatility for the dynamic fee,
+  and can change a market cap scheduler base fee or reach a BondingCurve
+  activation target.
+- Throws `InvalidParameters` for a `tickId` outside
+  `MIN_TICK_ID..=MAX_TICK_ID`.
 
 ---
 
@@ -2100,6 +2165,107 @@ await sendAndConfirmTransaction(connection, tx, [owner, nftMint]);
 
 ---
 
+### openCrossedLimitOrder
+
+Builds one transaction for a limit order that crosses the price: a
+`swapPartialFill` up to a tick, then an order on that tick for the rest of
+the amount.
+
+**Function**
+
+```typescript
+openCrossedLimitOrder(params): Promise<{
+  tx: Transaction;
+  limitOrder: PublicKey | null;
+  nftAccount: PublicKey | null;
+  quote: QuotePartialFillResult;
+}>
+```
+
+**Parameters**
+
+```typescript
+params: {
+  pool: PublicKey; // Pool address
+  nftMint: PublicKey; // Fresh keypair's public key
+  owner: PublicKey; // Swaps, receives the NFT and pays the order amount
+  payer: PublicKey; // Pays rent and the transaction fee
+  isAskSide: boolean; // true sells X down to tickId, false buys X up to tickId
+  amount: BN; // Most the owner spends, transfer fee included
+  tickId: number; // Usable tick the swap stops on and the order rests on
+  minimumOutputAmount?: BN; // Least the swap pays out. Default 0
+  feeLimit?: FeeLimit; // Bounds on the swap's fees. Default: no bound
+  maxTickArrays?: number; // Initialized tick arrays the swap loads. Default 3
+}
+```
+
+**Returns**
+
+`{ tx, limitOrder, nftAccount, quote }`. `quote` is the `quotePartialFill`
+the two amounts come from. `limitOrder` and `nftAccount` are `null` when the
+quote leaves nothing for the order, and the transaction is then the swap alone.
+Signers: `payer`, `owner`, and the `nftMint` keypair when `limitOrder` is
+returned.
+
+**Example**
+
+```typescript
+// Buy token X up to tick -120 with at most 1,000,000 of token Y, and rest
+// what the swap leaves as a bid on that tick.
+const nftMint = Keypair.generate();
+const { tx, limitOrder } = await client.limitOrder.openCrossedLimitOrder({
+  pool,
+  nftMint: nftMint.publicKey,
+  owner: owner.publicKey,
+  payer: owner.publicKey,
+  isAskSide: false,
+  amount: new BN(1_000_000),
+  tickId: -120,
+});
+await sendAndConfirmTransaction(
+  connection,
+  tx,
+  limitOrder ? [owner, nftMint] : [owner],
+);
+```
+
+**Notes**
+
+- The swap and the order land together or not at all. The order amount is
+  fixed when the transaction is built, from a quote of the pool at that
+  moment: the swap is offered one unit more than the quote fills, plus the
+  input mint's transfer fee on that unit, which is what moves the price over
+  a last stretch without liquidity, and the order takes the rest of `amount`.
+  That unit stays with the owner when the swap has no use for it.
+- The owner never spends more than `amount`. When liquidity is added before
+  `tickId` after the quote, the price stops short of the tick, the program
+  rejects the order and the transaction reverts. When liquidity is removed,
+  the swap fills less and the order is unchanged.
+- A bid moves the price up to `tickId` and leaves `tickCurrentId` on it; an
+  ask moves the price down and leaves `tickCurrentId` at `tickId - 1`. Orders
+  already resting on `tickId` on the other side are filled first.
+- With the price already on or past `tickId`, the swap does nothing and the
+  transaction is a plain order on that tick. A `minimumOutputAmount` above 0
+  fails in that case.
+- The swap loads the tick arrays the quote read, `maxTickArrays` of them
+  with liquidity at most. When more lie before `tickId`, `quote.nextTickId`
+  stops short of it and the transaction reverts, so raise `maxTickArrays`.
+- The transaction is a legacy one, limited to 1,232 bytes. On a pool with a
+  bitmap extension, with a native SOL input, no token accounts yet, three
+  tick arrays for the swap and a fourth for the order, it is 1,134 bytes when
+  `owner` pays and 1,230 with a separate `payer`. Each further tick array or
+  transfer hook account adds 33 bytes, and a `feeLimit` with all three bounds
+  adds 12.
+- The token accounts are prepared once for both instructions: missing
+  associated token accounts are created, and native SOL is wrapped up to
+  `amount` and unwrapped after the order.
+- Throws `AmountIsZero` for an `amount` of 0, and `InvalidParameters` for a
+  `tickId` outside `MIN_TICK_ID..=MAX_TICK_ID` or one that is not a multiple
+  of the pool's tick spacing. The quote can throw as `quotePartialFill` does,
+  with `InvalidActivationAccess` while the pool does not let `owner` swap.
+
+---
+
 ### cancelLimitOrder
 
 Cancels the order at the given ticks and withdraws what they hold.
@@ -2616,6 +2782,45 @@ const rewardMint = extensions.rewards?.[CREATOR_REWARD_INDEX].mint;
 
 ---
 
+### fetchPoolAndTickArrayBitmapExtension
+
+**Function**
+
+```typescript
+fetchPoolAndTickArrayBitmapExtension(poolAddress): Promise<{
+  pool: Pool;
+  extensions: DecodedPoolExtensions;
+  tickArrayBitmapExtension: TickArrayBitmapExtension | null;
+}>
+```
+
+**Parameters**
+
+```typescript
+poolAddress: PublicKey; // Pool address
+```
+
+**Returns**
+
+The pool and its extensions as `fetchPoolWithExtensions` returns them, with
+the pool's tick array bitmap extension, from one RPC request.
+`tickArrayBitmapExtension` is `null` when the pool has none.
+
+**Example**
+
+```typescript
+const { pool: poolState, tickArrayBitmapExtension } =
+  await client.state.fetchPoolAndTickArrayBitmapExtension(pool);
+const selection = tickArraysForSwap({
+  pool,
+  poolState,
+  extensionState: tickArrayBitmapExtension,
+  swapForY: true,
+});
+```
+
+---
+
 ### fetchPositionArrayWithPositions
 
 **Function**
@@ -2656,6 +2861,45 @@ type DecodedPositionWithReward = DecodedPosition & {
   rewards: { growthInsideCheckpoint: BN; pendingAmount: BN }[];
 };
 ```
+
+---
+
+### fetchPoolAndPositionArray
+
+**Function**
+
+```typescript
+fetchPoolAndPositionArray(poolAddress, positionArrayAddress): Promise<{
+  pool: Pool;
+  positionArray: PositionArray;
+  positions: DecodedPosition[] | DecodedPositionWithReward[];
+}>
+```
+
+**Parameters**
+
+```typescript
+poolAddress: PublicKey; // Pool address
+positionArrayAddress: PublicKey; // derivePosition(nftMint)
+```
+
+**Returns**
+
+The pool, with the position array's header and slots as
+`fetchPositionArrayWithPositions` returns them, from one RPC request. The
+slots are decoded with the pool's liquidity-mining extension, so no
+`withReward` is passed.
+
+**Example**
+
+```typescript
+const { pool: poolState, positions } =
+  await client.state.fetchPoolAndPositionArray(pool, derivePosition(nftMint));
+```
+
+**Notes**
+
+- Throws an `Error` when the position array belongs to another pool.
 
 ---
 
@@ -2939,14 +3183,11 @@ type QuoteExactInResult = {
 **Example**
 
 ```typescript
-const { pool: poolState, extensions } =
-  await client.state.fetchPoolWithExtensions(pool);
-const bitmapExtension =
-  poolState.isBitmapExtensionInitialized === 1
-    ? await client.state.fetchTickArrayBitmapExtension(
-        deriveTickArrayBitmapExtension(pool),
-      )
-    : null;
+const {
+  pool: poolState,
+  extensions,
+  tickArrayBitmapExtension: bitmapExtension,
+} = await client.state.fetchPoolAndTickArrayBitmapExtension(pool);
 const selection = tickArraysForSwap({
   pool,
   poolState,

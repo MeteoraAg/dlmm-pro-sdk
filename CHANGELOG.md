@@ -35,13 +35,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `quote_exact_in()` now returns `AmountIsZero` when the input mint's transfer fee takes the whole input, as dlmm-pro 0.2.0 does.
 - Requires `anchor-lang` and `anchor-spl` 1.2.1 or later, up from 1.0.2, for the `solana-v3` and `solana-v4` features.
 
-## @meteora-ag/dlmm-pro-sdk [0.2.0] - [PR #30](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/30)
+## @meteora-ag/dlmm-pro-sdk [0.2.0] - [PR #30](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/30), [PR #31](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/31)
 
 ### Added
 
 - Added function `swapPartialFill` for the `swap_partial_fill` instruction of dlmm-pro 0.2.0. It fills as much of the input as it can without moving the price past `tickIdLimit`, takes only that much from the swapper, and bounds the transfer and trading fees with `feeLimit`.
 - Added function `quotePartialFill` to quote a `swapPartialFill`. It returns the tick arrays the swap needs, and is also exported as a pure function over accounts already fetched.
 - Added `tickIdLimit` to `tickArraysForSwap`, which ends the selection at the tick array holding it.
+- Added function `syncPoolPrice` to move a pool's price to a tick through a range without liquidity. It builds a `swapPartialFill` of the least input the program takes, limited to that tick.
+- Added function `openCrossedLimitOrder` for a limit order that crosses the price. It builds one transaction with a `swapPartialFill` up to a tick and an `openLimitOrder` on that tick for the rest of the amount, sized from a `quotePartialFill`.
+- Added function `fetchPoolAndPositionArray` to read a pool and one of its position arrays in one RPC request.
+- Added function `fetchPoolAndTickArrayBitmapExtension` to read a pool and its tick array bitmap extension in one RPC request.
 - Added function `fetchCircuitBreaker` to read the global circuit breaker, and `isActionEnabled` with `ActionGroup` to check whether it leaves a group of instructions enabled.
 - Added `OperatorPermission.CircuitBreaker`, the `CircuitBreaker`, `SwapPartialFillParameters` and `FeeLimit` types, and `NothingFilled`, `InvalidRentReceiver`, `ActionDisabled`, `PoolAuthorityMustBeReadOnly` and `UnexpectedCircuitBreakerState` to `PoolErrorCode`.
 
@@ -52,6 +56,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `MS_PER_SLOT` is now 200, which makes `MAX_SLOT_BUFFER` 12,960,000 and `MAX_VESTING_DURATION_SLOT` 1,576,800,000.
 - Pool creation now throws `InvalidParameters` for a dynamic fee `reductionFactor` of `MAX_BASIS_POINT`, which dlmm-pro 0.2.0 rejects.
 - `quoteExactIn` now throws `AmountIsZero` when the input mint's transfer fee takes the whole input, as dlmm-pro 0.2.0 does.
+- The builders that move tokens now read the user's token accounts and the transfer hooks in the same RPC round trip, one round trip fewer than before.
+- `getClaimableFees` and `compoundFees` now read the pool and the position array in one RPC request.
+- `compoundFees` now reads each mint account once per call.
+- `quoteExactIn` now reads the pool and its tick array bitmap extension in one RPC request, one round trip fewer than before on a pool that has the extension.
+- `cancelLimitOrder` without `tickIds` now reads the order in the same RPC round trip as the pool, one round trip fewer than before.
+- Pool creation now reads the token programs of the two mints in the same RPC round trip as the static config, or as the clock for a pool with the ActivationAccess extension, one round trip fewer than before.
 - Rebuilt the LiteSVM test fixture `tests/fixtures/dlmm_pro.so` from dlmm-pro 0.2.0. The tests now run on litesvm 1.6.1, which loads its SBPF v3 binary.
 
 ## @meteora-ag/dlmm-pro-sdk [0.1.4] - [PR #29](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/29)

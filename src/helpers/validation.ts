@@ -6,6 +6,7 @@ import {
   MIN_TICK_ID,
 } from "../constants";
 import { PoolError } from "../errors";
+import type { FeeLimit } from "../types";
 import {
   I32_MAX,
   I32_MIN,
@@ -82,6 +83,23 @@ export function assertU128(value: BN, name: string): void {
 export function assertOptionalU16(value: number | null, name: string): void {
   if (value !== null) {
     assertU16(value, name);
+  }
+}
+
+export function assertFeeLimit(feeLimit: FeeLimit): void {
+  assertOptionalU16(
+    feeLimit.maxTransferFeeInputMintBps,
+    "feeLimit.maxTransferFeeInputMintBps",
+  );
+  assertOptionalU16(
+    feeLimit.maxTransferFeeOutputMintBps,
+    "feeLimit.maxTransferFeeOutputMintBps",
+  );
+  if (feeLimit.maxTradingFeeNumerator !== null) {
+    assertU64(
+      feeLimit.maxTradingFeeNumerator,
+      "feeLimit.maxTradingFeeNumerator",
+    );
   }
 }
 

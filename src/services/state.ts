@@ -8,7 +8,10 @@ import {
 import { ACCESS_REGISTRY_PROGRAM_ID } from "../constants";
 import type { DlmmProProvider } from "../dlmm_pro";
 import { createAccessRegistryProgram } from "../helpers/create_program";
-import { derivePoolAuthority } from "../helpers/pda";
+import {
+  derivePoolAuthority,
+  deriveTickArrayBitmapExtension,
+} from "../helpers/pda";
 import type { AccessRegistry } from "../idl/access-registry/access_registry";
 import type { DlmmPro } from "../idl/dlmm-pro/dlmm_pro";
 import {
@@ -106,6 +109,40 @@ export class StateService {
     };
   }
 
+  /**
+   * The pool with its extensions, and its tick array bitmap extension, in one
+   * read. `tickArrayBitmapExtension` is `null` when the pool has none.
+   */
+  async fetchPoolAndTickArrayBitmapExtension(poolAddress: PublicKey): Promise<{
+    pool: Pool;
+    extensions: DecodedPoolExtensions;
+    tickArrayBitmapExtension: TickArrayBitmapExtension | null;
+  }> {
+    const programId = this.program.programId;
+    const extensionAddress = deriveTickArrayBitmapExtension(
+      poolAddress,
+      programId,
+    );
+    const [poolInfo, extensionInfo] =
+      await this.connection.getMultipleAccountsInfo(
+        [poolAddress, extensionAddress],
+        this.commitment,
+      );
+    const data = this.ownedData(poolAddress, poolInfo, programId);
+    const pool = this.program.coder.accounts.decode<Pool>("pool", data);
+    return {
+      pool,
+      extensions: decodePoolExtensionsFromData(data),
+      tickArrayBitmapExtension:
+        pool.isBitmapExtensionInitialized === 1
+          ? this.program.coder.accounts.decode<TickArrayBitmapExtension>(
+              "tickArrayBitmapExtension",
+              this.ownedData(extensionAddress, extensionInfo, programId),
+            )
+          : null,
+    };
+  }
+
   async fetchStaticConfig(configAddress: PublicKey): Promise<StaticConfig> {
     return this.fetchAccount(configAddress, "staticConfig");
   }
@@ -135,6 +172,52 @@ export class StateService {
         data,
       ),
       positions: decodePositionsFromData(data, opts.withReward),
+    };
+  }
+
+  /**
+   * The pool and one of its position arrays in one read. The positions are
+   * decoded with the pool's liquidity-mining extension bit.
+   */
+  async fetchPoolAndPositionArray(
+    poolAddress: PublicKey,
+    positionArrayAddress: PublicKey,
+  ): Promise<{
+    pool: Pool;
+    positionArray: PositionArray;
+    positions: DecodedPosition[] | DecodedPositionWithReward[];
+  }> {
+    const [poolInfo, positionArrayInfo] =
+      await this.connection.getMultipleAccountsInfo(
+        [poolAddress, positionArrayAddress],
+        this.commitment,
+      );
+    const programId = this.program.programId;
+    const pool = this.program.coder.accounts.decode<Pool>(
+      "pool",
+      this.ownedData(poolAddress, poolInfo, programId),
+    );
+    const data = this.ownedData(
+      positionArrayAddress,
+      positionArrayInfo,
+      programId,
+    );
+    const positionArray = this.program.coder.accounts.decode<PositionArray>(
+      "positionArray",
+      data,
+    );
+    if (!positionArray.pool.equals(poolAddress)) {
+      throw new Error(
+        `Position ${positionArrayAddress.toBase58()} does not belong to pool ${poolAddress.toBase58()}`,
+      );
+    }
+    return {
+      pool,
+      positionArray,
+      positions: decodePositionsFromData(
+        data,
+        isSupportExtension(pool.extensions, PoolExtension.LiquidityMining),
+      ),
     };
   }
 

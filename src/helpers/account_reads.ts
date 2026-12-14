@@ -63,3 +63,20 @@ export async function readTransferFeeMint(
     ? unpackMint(mint, info, info.owner)
     : null;
 }
+
+export type TransferFeeMintReader = (mint: PublicKey) => Promise<Mint | null>;
+
+/** A `readTransferFeeMint` that reads each mint once and shares the result. */
+export function transferFeeMintReader(
+  connection: Connection,
+  commitment?: Commitment,
+): TransferFeeMintReader {
+  const reads = new Map<string, Promise<Mint | null>>();
+  return (mint) => {
+    const key = mint.toBase58();
+    const read =
+      reads.get(key) ?? readTransferFeeMint(connection, mint, commitment);
+    reads.set(key, read);
+    return read;
+  };
+}
