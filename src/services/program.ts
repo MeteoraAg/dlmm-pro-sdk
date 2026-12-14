@@ -315,8 +315,6 @@ export class DlmmProProgram {
       hasReferral?: boolean;
       swapper?: PublicKey | null;
       maxTickArrays?: number;
-      /** Shares the builder's mint reads with the quote. */
-      readMint?: TransferFeeMintReader;
     },
     poolAccounts: {
       pool: Pool;
@@ -330,9 +328,7 @@ export class DlmmProProgram {
       extensions,
       tickArrayBitmapExtension: extensionState,
     } = poolAccounts;
-    const readMint =
-      params.readMint ??
-      transferFeeMintReader(this.connection, this.commitment);
+    const readMint = transferFeeMintReader(this.connection, this.commitment);
     const selection = tickArraysForSwap({
       pool: params.pool,
       poolState: pool,
