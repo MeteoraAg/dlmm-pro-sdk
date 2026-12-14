@@ -10,16 +10,10 @@ import {
   getCancelLimitOrderInstruction,
   getCloseLimitOrderInstruction,
   getOpenLimitOrderInstruction,
-  getSwapPartialFillInstruction,
   getUpdateLimitOrderDelegatePermissionInstruction,
-  type FeeLimit,
   type OpenLimitOrderParameters,
   type Pool,
 } from "../generated";
-import {
-  transferFeeMintReader,
-  type TransferFeeMintReader,
-} from "../helpers/account_reads";
 import { MAX_LIMIT_ORDER_DELEGATE_PERMISSION } from "../helpers/permissions";
 import {
   deriveLimitOrder,
@@ -39,18 +33,7 @@ import {
   reserveTransferLegs,
   resolveInstructionHooks,
 } from "../helpers/transfer_hook";
-import {
-  assertFeeLimit,
-  assertI32,
-  assertU64,
-  isIntegerIn,
-} from "../helpers/validation";
-import {
-  calculateTransferFeeExcludedAmount,
-  calculateTransferFeeIncludedAmount,
-  quotePartialFill,
-  type QuotePartialFillResult,
-} from "../quote";
+import { assertI32, assertU64, isIntegerIn } from "../helpers/validation";
 import type { NullableOptions } from "../types";
 import { DlmmProProgram } from "./program";
 
@@ -238,194 +221,6 @@ export class LimitOrderService extends DlmmProProgram {
     };
   }
 
-  /**
-   * A limit order that crosses the price, in one transaction: a
-   * `swapPartialFill` up to `tickId`, then an order on `tickId` for the rest
-   * of `amount`. The order is sized from a quote, so the swap is offered one
-   * unit more than the quote fills, plus the input mint's transfer fee on
-   * that unit, and no more. When more liquidity sits before the tick at
-   * execution, the price stops short of it, the program rejects the order and
-   * the transaction reverts. The `nftMint` signer must co-sign when
-   * `limitOrder` is returned.
-   */
-  async openCrossedLimitOrder(params: {
-    pool: Address;
-    nftMint: TransactionSigner;
-    owner: TransactionSigner;
-    payer: TransactionSigner;
-    isAskSide: boolean;
-    /** Most the owner spends, transfer fee included. */
-    amount: bigint;
-    /** A usable tick id: the swap stops on it and the order rests on it. */
-    tickId: number;
-    /** Least the swap pays out; defaults to no minimum. */
-    minimumOutputAmount?: bigint;
-    /** Defaults to no bound. */
-    feeLimit?: NullableOptions<FeeLimit>;
-    /** Initialized tick arrays the swap loads; default 3. */
-    maxTickArrays?: number;
-  }): Promise<{
-    instructions: Instruction[];
-    /** `null` when nothing is left for the order. */
-    limitOrder: Address | null;
-    nftAccount: Address | null;
-    quote: QuotePartialFillResult;
-  }> {
-    const { isAskSide, amount, tickId } = params;
-    const minimumOutputAmount = params.minimumOutputAmount ?? 0n;
-    const feeLimit = params.feeLimit ?? {
-      maxTransferFeeInputMintBps: null,
-      maxTransferFeeOutputMintBps: null,
-      maxTradingFeeNumerator: null,
-    };
-    assertU64(amount, "amount");
-    if (amount === 0n) {
-      throw PoolError.amountIsZero();
-    }
-    if (!isIntegerIn(tickId, MIN_TICK_ID, MAX_TICK_ID)) {
-      throw PoolError.invalidParameters(
-        "tickId must be an integer in MIN_TICK_ID..=MAX_TICK_ID",
-      );
-    }
-    assertU64(minimumOutputAmount, "minimumOutputAmount");
-    assertFeeLimit(feeLimit);
-    const poolAccounts = await this.state.fetchPoolAndTickArrayBitmapExtension(
-      params.pool,
-    );
-    const { pool } = poolAccounts;
-    if (!isUsableTickId(tickId, pool.tickSpacing)) {
-      throw PoolError.invalidParameters("tickId must be a usable tick id");
-    }
-    const tokenMint = isAskSide ? pool.tokenXMint : pool.tokenYMint;
-    const tokenProgram = getTokenProgram(
-      isAskSide ? pool.tokenXFlag : pool.tokenYFlag,
-    );
-    const [userToken] = await this.resolveTokenAccounts(params.owner.address, [
-      { mint: tokenMint, tokenProgram },
-    ]);
-    const readMint = transferFeeMintReader(this.rpc);
-    const [quoted, swap, order] = await Promise.all([
-      this.fetchQuoteParams(
-        {
-          pool: params.pool,
-          inputAmount: amount,
-          swapForY: isAskSide,
-          tickIdLimit: tickId,
-          swapper: params.owner.address,
-          maxTickArrays: params.maxTickArrays,
-          readMint,
-        },
-        poolAccounts,
-      ),
-      // The swap's token accounts serve the order too, so the SOL it wraps
-      // covers the whole amount.
-      this.swapAccounts(
-        {
-          pool: params.pool,
-          tokenXMint: pool.tokenXMint,
-          tokenYMint: pool.tokenYMint,
-          user: params.owner,
-          userTokenIn: userToken,
-          payer: params.payer,
-          swapForY: isAskSide,
-          wrapAmount: amount,
-          readMint,
-        },
-        pool,
-      ),
-      this.limitOrderAccounts(
-        {
-          pool: params.pool,
-          nftMint: params.nftMint,
-          owner: params.owner,
-          payer: params.payer,
-          tokenMint,
-          userToken,
-          tokenProgram,
-          isAskSide,
-          tickArrayIndexes: [tickIndexFromId(tickId, pool.tickSpacing)],
-          readMint,
-        },
-        pool,
-      ),
-    ]);
-    const { inputMint, epoch } = quoted.quoteParams;
-    const quote = quotePartialFill({
-      ...quoted.quoteParams,
-      tickIdLimit: tickId,
-    });
-
-    // The unit past the quoted fill is what moves the price over a last
-    // stretch without liquidity. The order takes the rest of `amount`.
-    let swapAmount = amount;
-    let orderAmount = 0n;
-    if (quote.amountLeft !== 0n) {
-      const offered = calculateTransferFeeIncludedAmount(
-        inputMint,
-        epoch,
-        quote.amountIn - quote.transferFeeIn + 1n,
-      ).amount;
-      if (offered < amount) {
-        swapAmount = offered;
-        orderAmount = calculateTransferFeeExcludedAmount(
-          inputMint,
-          epoch,
-          amount - offered,
-        ).amount;
-      }
-    }
-
-    const swapIx = withRemainingAccounts(
-      getSwapPartialFillInstruction(
-        {
-          ...swap.accounts,
-          tickArrayBitmapExtension:
-            quoted.tickArrayBitmapExtension ?? undefined,
-          parameters: {
-            inputAmount: swapAmount,
-            minimumOutputAmount,
-            tickIdLimit: tickId,
-            feeLimit,
-          },
-          remainingAccountsInfo: swap.remainingAccountsInfo,
-        },
-        { programAddress: this.programAddress },
-      ),
-      [...swap.remainingAccounts, ...tickArrayMetas(quoted.tickArrays)],
-    );
-    const orderIx =
-      orderAmount === 0n
-        ? null
-        : withRemainingAccounts(
-            getOpenLimitOrderInstruction(
-              {
-                ...order.accounts,
-                parameters: {
-                  isAskSide,
-                  maxAmount: amount - swapAmount,
-                  relativeTick: null,
-                  ticks: [{ id: tickId, amount: orderAmount }],
-                },
-                remainingAccountInfo: order.remainingAccountsInfo,
-              },
-              { programAddress: this.programAddress },
-            ),
-            order.remainingAccounts,
-          );
-
-    return {
-      instructions: [
-        ...swap.preInstructions,
-        swapIx,
-        ...(orderIx ? [orderIx] : []),
-        ...swap.postInstructions,
-      ],
-      limitOrder: orderIx ? order.limitOrder : null,
-      nftAccount: orderIx ? order.nftAccount : null,
-      quote,
-    };
-  }
-
   /** Transfer hook and accounts of an `openLimitOrder` instruction on a pool already read. */
   private async limitOrderAccounts(
     params: {
@@ -443,8 +238,6 @@ export class LimitOrderService extends DlmmProProgram {
       referral?: Address | null;
       nftAccount?: Address;
       transferHook?: AccountMeta[];
-      /** Shares the builder's mint reads with the hooks. */
-      readMint?: TransferFeeMintReader;
     },
     pool: Pool,
   ) {
@@ -476,21 +269,17 @@ export class LimitOrderService extends DlmmProProgram {
       params.nftAccount ??
         findNftAccount(params.nftMint.address, params.owner.address),
     ]);
-    const hooks = await resolveInstructionHooks(
-      this.rpc,
-      {
-        [params.isAskSide ? "transferHookX" : "transferHookY"]: {
-          metas: params.transferHook,
-          leg: {
-            mint: params.tokenMint,
-            source: params.userToken,
-            destination: reserve,
-            authority: params.owner.address,
-          },
+    const hooks = await resolveInstructionHooks(this.rpc, {
+      [params.isAskSide ? "transferHookX" : "transferHookY"]: {
+        metas: params.transferHook,
+        leg: {
+          mint: params.tokenMint,
+          source: params.userToken,
+          destination: reserve,
+          authority: params.owner.address,
         },
       },
-      params.readMint,
-    );
+    });
     return {
       limitOrder,
       nftAccount,
