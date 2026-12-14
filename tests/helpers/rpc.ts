@@ -36,7 +36,7 @@ function encodeAccount(svm: LiteSVM, address: Address) {
     return null;
   }
   return {
-    lamports: Number(account.lamports),
+    lamports: account.lamports,
     owner: account.programAddress,
     data: [getBase64Decoder().decode(account.data), "base64"],
     executable: account.executable,

@@ -198,7 +198,7 @@ async function assertQuoteMatchesExecution(
     untouchedFeeGrowth: true,
   });
 
-  if (referral && referralBefore) {
+  if (referral && referralBefore !== null) {
     // The host fee leaves the reserve as a transfer, so the referral receives
     // it net of that mint's transfer fee.
     const feeMint = feesOnTokenX ? market.tokenXMint : market.tokenYMint;
