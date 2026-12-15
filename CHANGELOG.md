@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `quote_exact_in()` now returns `AmountIsZero` when the input mint's transfer fee takes the whole input, as dlmm-pro 0.2.0 does.
 - Requires `anchor-lang` and `anchor-spl` 1.2.1 or later, up from 1.0.2, for the `solana-v3` and `solana-v4` features.
 
-## @meteora-ag/dlmm-pro-sdk [0.2.0] - [PR #30](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/30), [PR #31](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/31)
+## @meteora-ag/dlmm-pro-sdk [0.2.0] - [PR #30](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/30), [PR #31](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/31), [PR #33](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/33)
 
 ### Added
 
@@ -43,7 +43,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added function `quotePartialFill` to quote a `swapPartialFill`. It returns the tick arrays the swap needs, and is also exported as a pure function over accounts already fetched.
 - Added `tickIdLimit` to `tickArraysForSwap`, which ends the selection at the tick array holding it.
 - Added function `syncPoolPrice` to move a pool's price to a tick through a range without liquidity. It builds a `swapPartialFill` of the least input the program takes, limited to that tick.
-- Added function `openCrossedLimitOrder` for a limit order that crosses the price. It builds one transaction with a `swapPartialFill` up to a tick and an `openLimitOrder` on that tick for the rest of the amount, sized from a `quotePartialFill`.
 - Added function `fetchPoolAndPositionArray` to read a pool and one of its position arrays in one RPC request.
 - Added function `fetchPoolAndTickArrayBitmapExtension` to read a pool and its tick array bitmap extension in one RPC request.
 - Added function `fetchCircuitBreaker` to read the global circuit breaker, and `isActionEnabled` with `ActionGroup` to check whether it leaves a group of instructions enabled.
