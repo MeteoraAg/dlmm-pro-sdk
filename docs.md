@@ -256,11 +256,73 @@ async function send(instructions: Instruction[], feePayer: TransactionSigner) {
 }
 ```
 
+The transaction version is the caller's choice: the builders return the same
+instructions for every version, and the helper above sends them as version 0.
+A version 1 transaction has no default limits. Its compute unit limit and its
+loaded accounts data size limit are zero until the message sets them, and it
+fails with `MaxLoadedAccountsDataSizeExceeded` when they are left out. This
+variant of the helper takes both from a simulation. It uses the imports and
+`sendAndConfirm` of the helper above.
+
+```typescript
+import {
+  estimateResourceLimitsFactory,
+  setTransactionMessageComputeUnitLimit,
+  setTransactionMessageLoadedAccountsDataSizeLimit,
+} from "@solana/kit";
+
+const estimateResourceLimits = estimateResourceLimitsFactory({ rpc });
+
+async function send(instructions: Instruction[], feePayer: TransactionSigner) {
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
+  const message = pipe(
+    createTransactionMessage({ version: 1 }),
+    (m) => setTransactionMessageFeePayerSigner(feePayer, m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+  );
+  const { computeUnitLimit, loadedAccountsDataSizeLimit } =
+    await estimateResourceLimits(message);
+  const transaction = await signTransactionMessageWithSigners(
+    pipe(
+      message,
+      (m) =>
+        setTransactionMessageComputeUnitLimit(
+          Math.min(Math.ceil(computeUnitLimit * 1.2), 1_400_000),
+          m,
+        ),
+      (m) =>
+        setTransactionMessageLoadedAccountsDataSizeLimit(
+          Math.ceil(loadedAccountsDataSizeLimit / 32_768) * 32_768,
+          m,
+        ),
+    ),
+  );
+  assertIsTransactionWithBlockhashLifetime(transaction);
+  await sendAndConfirm(transaction, { commitment: "confirmed" });
+}
+```
+
 **Notes**
 
 - Any signer can be the fee payer. It need not be a signer of the
   instructions.
 - The builders add no compute budget instructions.
+- The version 1 helper sets the compute unit limit 20% over what the
+  simulation used, up to the maximum of 1,400,000, because an instruction such
+  as a swap can cost more by the time it lands. It rounds the loaded accounts
+  data size up to the next 32 KiB, which leaves room for an account that is
+  created or grows after the simulation.
+- On version 1 the limits and the priority fee are fields of the message, and
+  compute budget instructions do nothing. The priority fee is a total in
+  lamports, set with `setTransactionMessagePriorityFeeLamports`. On version 0
+  it is a price per compute unit, set with
+  `setTransactionMessageComputeUnitPrice`.
+- A version 1 transaction holds up to 4,096 bytes and 64 accounts, and cannot
+  use address lookup tables.
+- A wallet that does not support version 1 rejects the signing request.
+  `getTransaction` returns a version 1 transaction only when
+  `maxSupportedTransactionVersion` is `1`.
 - `initializePoolWithStaticConfig` marks the config's pool creator authority
   as a signer even when its signer is not passed. Attach it with
   `addSignersToTransactionMessage` before signing.
