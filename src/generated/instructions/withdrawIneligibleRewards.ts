@@ -69,8 +69,7 @@ export type WithdrawIneligibleRewardsInstruction<
   TAccountRewardMint extends string | AccountMeta<string> = string,
   TAccountReceiverTokenAccount extends string | AccountMeta<string> = string,
   TAccountAuthority extends string | AccountMeta<string> = string,
-  TAccountTokenProgram extends string | AccountMeta<string> =
-    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+  TAccountTokenProgram extends string | AccountMeta<string> = string,
   TAccountMemoProgram extends string | AccountMeta<string> =
     "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
   TAccountEventAuthority extends string | AccountMeta<string> = string,
@@ -185,7 +184,7 @@ export type WithdrawIneligibleRewardsInput<
   /** Destination for the ineligible reward. The authority chooses this account, it does not need to belong to the wallet that funded the reward. */
   receiverTokenAccount: TAccountReceiverTokenAccount;
   authority: TAccountAuthority;
-  tokenProgram?: TAccountTokenProgram;
+  tokenProgram: TAccountTokenProgram;
   memoProgram?: TAccountMemoProgram;
   eventAuthority: TAccountEventAuthority;
   program: TAccountProgram;
@@ -337,10 +336,6 @@ export function getWithdrawIneligibleRewardsInstruction<
   if (!accounts.poolAuthority.value) {
     accounts.poolAuthority.value =
       "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru" as Address<"FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru">;
-  }
-  if (!accounts.tokenProgram.value) {
-    accounts.tokenProgram.value =
-      "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address<"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA">;
   }
   if (!accounts.memoProgram.value) {
     accounts.memoProgram.value =

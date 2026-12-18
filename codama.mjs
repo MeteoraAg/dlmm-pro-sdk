@@ -50,6 +50,11 @@ for (const instruction of idl.instructions) {
     if (account.optional) {
       delete account.pda;
     }
+    // A signer the program fixes to one address is passed by the caller: as a
+    // default address it would be added without its signature.
+    if (account.signer) {
+      delete account.address;
+    }
   }
 }
 
@@ -64,9 +69,14 @@ const codama = createFromRoot(rootNodeFromAnchorWithoutDefaultVisitor(idl));
 codama.update(extractPdasVisitor());
 codama.update(deduplicateIdenticalDefinedTypesVisitor());
 codama.update(setFixedAccountSizesVisitor());
+// Codama defaults an account named `tokenProgram` to the legacy token program.
+// Where the program does not fix it, it is the token program of the
+// instruction's mint, so the caller passes it.
 codama.update(
   setInstructionAccountDefaultValuesVisitor(
-    getCommonInstructionAccountDefaultRules(),
+    getCommonInstructionAccountDefaultRules().filter(
+      (rule) => !rule.account.test("tokenProgram"),
+    ),
   ),
 );
 codama.update(transformU8ArraysToBytesVisitor());

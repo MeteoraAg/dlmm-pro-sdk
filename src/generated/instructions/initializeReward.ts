@@ -68,8 +68,7 @@ export type InitializeRewardInstruction<
   TAccountSigner extends string | AccountMeta<string> = string,
   TAccountPayer extends string | AccountMeta<string> = string,
   TAccountRewardAuthority extends string | AccountMeta<string> = string,
-  TAccountTokenProgram extends string | AccountMeta<string> =
-    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+  TAccountTokenProgram extends string | AccountMeta<string> = string,
   TAccountSystemProgram extends string | AccountMeta<string> =
     "11111111111111111111111111111111",
   TAccountEventAuthority extends string | AccountMeta<string> = string,
@@ -187,7 +186,7 @@ export type InitializeRewardAsyncInput<
   signer: TAccountSigner;
   payer: TAccountPayer;
   rewardAuthority: TAccountRewardAuthority;
-  tokenProgram?: TAccountTokenProgram;
+  tokenProgram: TAccountTokenProgram;
   systemProgram?: TAccountSystemProgram;
   eventAuthority: TAccountEventAuthority;
   program: TAccountProgram;
@@ -377,10 +376,6 @@ export async function getInitializeRewardInstructionAsync<
       { programAddress },
     );
   }
-  if (!accounts.tokenProgram.value) {
-    accounts.tokenProgram.value =
-      "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address<"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA">;
-  }
   if (!accounts.systemProgram.value) {
     accounts.systemProgram.value =
       "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
@@ -492,7 +487,7 @@ export type InitializeRewardInput<
   signer: TAccountSigner;
   payer: TAccountPayer;
   rewardAuthority: TAccountRewardAuthority;
-  tokenProgram?: TAccountTokenProgram;
+  tokenProgram: TAccountTokenProgram;
   systemProgram?: TAccountSystemProgram;
   eventAuthority: TAccountEventAuthority;
   program: TAccountProgram;
@@ -667,10 +662,6 @@ export function getInitializeRewardInstruction<
   if (!accounts.poolAuthority.value) {
     accounts.poolAuthority.value =
       "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru" as Address<"FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru">;
-  }
-  if (!accounts.tokenProgram.value) {
-    accounts.tokenProgram.value =
-      "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address<"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA">;
   }
   if (!accounts.systemProgram.value) {
     accounts.systemProgram.value =

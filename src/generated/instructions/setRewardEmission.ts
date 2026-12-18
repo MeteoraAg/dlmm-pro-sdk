@@ -70,8 +70,7 @@ export type SetRewardEmissionInstruction<
   TAccountFunderTokenAccount extends string | AccountMeta<string> = string,
   TAccountFunder extends string | AccountMeta<string> = string,
   TAccountAuthority extends string | AccountMeta<string> = string,
-  TAccountTokenProgram extends string | AccountMeta<string> =
-    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+  TAccountTokenProgram extends string | AccountMeta<string> = string,
   TAccountEventAuthority extends string | AccountMeta<string> = string,
   TAccountProgram extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
@@ -178,7 +177,7 @@ export type SetRewardEmissionInput<
   funderTokenAccount: TAccountFunderTokenAccount;
   funder: TAccountFunder;
   authority: TAccountAuthority;
-  tokenProgram?: TAccountTokenProgram;
+  tokenProgram: TAccountTokenProgram;
   eventAuthority: TAccountEventAuthority;
   program: TAccountProgram;
   parameters: SetRewardEmissionInstructionDataArgs["parameters"];
@@ -324,10 +323,6 @@ export function getSetRewardEmissionInstruction<
   if (!accounts.poolAuthority.value) {
     accounts.poolAuthority.value =
       "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru" as Address<"FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru">;
-  }
-  if (!accounts.tokenProgram.value) {
-    accounts.tokenProgram.value =
-      "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address<"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA">;
   }
 
   return Object.freeze({

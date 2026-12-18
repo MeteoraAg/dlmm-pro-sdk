@@ -81,8 +81,7 @@ export type OpenLimitOrderInstruction<
   TAccountReferral extends string | AccountMeta<string> = string,
   TAccountPayer extends string | AccountMeta<string> = string,
   TAccountOwner extends string | AccountMeta<string> = string,
-  TAccountTokenProgram extends string | AccountMeta<string> =
-    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+  TAccountTokenProgram extends string | AccountMeta<string> = string,
   TAccountToken2022Program extends string | AccountMeta<string> =
     "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
   TAccountSystemProgram extends string | AccountMeta<string> =
@@ -239,7 +238,7 @@ export type OpenLimitOrderAsyncInput<
   payer: TAccountPayer;
   /** owner of the limit order */
   owner: TAccountOwner;
-  tokenProgram?: TAccountTokenProgram;
+  tokenProgram: TAccountTokenProgram;
   /** Program to create NFT mint/token account and transfer for token22 account */
   token2022Program?: TAccountToken2022Program;
   systemProgram?: TAccountSystemProgram;
@@ -513,10 +512,6 @@ export async function getOpenLimitOrderInstructionAsync<
       { programAddress },
     );
   }
-  if (!accounts.tokenProgram.value) {
-    accounts.tokenProgram.value =
-      "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address<"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA">;
-  }
   if (!accounts.systemProgram.value) {
     accounts.systemProgram.value =
       "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
@@ -673,7 +668,7 @@ export type OpenLimitOrderInput<
   payer: TAccountPayer;
   /** owner of the limit order */
   owner: TAccountOwner;
-  tokenProgram?: TAccountTokenProgram;
+  tokenProgram: TAccountTokenProgram;
   /** Program to create NFT mint/token account and transfer for token22 account */
   token2022Program?: TAccountToken2022Program;
   systemProgram?: TAccountSystemProgram;
@@ -907,10 +902,6 @@ export function getOpenLimitOrderInstruction<
   if (!accounts.token2022Program.value) {
     accounts.token2022Program.value =
       "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb" as Address<"TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb">;
-  }
-  if (!accounts.tokenProgram.value) {
-    accounts.tokenProgram.value =
-      "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address<"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA">;
   }
   if (!accounts.systemProgram.value) {
     accounts.systemProgram.value =

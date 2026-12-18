@@ -4,6 +4,7 @@ import {
   createSolanaRpc,
   generateKeyPairSigner,
 } from "@solana/kit";
+import { TOKEN_2022_PROGRAM_ADDRESS } from "@solana-program/token-2022";
 import { describe, expect, it } from "vitest";
 import {
   deriveEventAuthority,
@@ -12,6 +13,8 @@ import {
   DlmmProClient,
   DlmmProIDL,
   findNftAccount,
+  getClaimProtocolFee2Instruction,
+  getClaimRewardInstruction,
   getInitializePoolWithStaticConfigInstruction,
   getInitializePoolWithStaticConfigInstructionAsync,
   getOpenPositionInstructionAsync,
@@ -166,5 +169,74 @@ describe("generated instruction builders", () => {
     expect(asSigner.role).toBe(AccountRole.READONLY_SIGNER);
     expect(asAddress.address).toBe(authority.address);
     expect(asAddress.role).toBe(AccountRole.READONLY);
+  });
+
+  it("takes the protocol fee authority as a signer only", async () => {
+    const [
+      receiverTokenAccount,
+      tokenXMint,
+      tokenYMint,
+      tokenXProgram,
+      tokenYProgram,
+      pool,
+      reserveX,
+      reserveY,
+    ] = await addresses(8);
+    const authority = await generateKeyPairSigner();
+    const build = (signer: typeof authority) =>
+      getClaimProtocolFee2Instruction({
+        receiverTokenAccount,
+        tokenXMint,
+        tokenYMint,
+        tokenXProgram,
+        tokenYProgram,
+        pool,
+        reserveX,
+        reserveY,
+        signer,
+        maxAmount: 1n,
+        minAmount: 0n,
+        remainingAccountsInfo: { slices: [] },
+      });
+
+    expect(build(authority).accounts[8]).toMatchObject({
+      address: authority.address,
+      role: AccountRole.READONLY_SIGNER,
+    });
+    expect(() => build(authority.address as never)).toThrow();
+  });
+
+  it("has no default for the token program of a reward claim", async () => {
+    const [
+      pool,
+      position,
+      nftAccount,
+      rewardVault,
+      rewardMint,
+      userTokenAccount,
+      eventAuthority,
+    ] = await addresses(7);
+    const input = {
+      pool,
+      position,
+      nftAccount,
+      signer: await generateKeyPairSigner(),
+      rewardVault,
+      rewardMint,
+      userTokenAccount,
+      eventAuthority,
+      program: DLMM_PRO_PROGRAM_ADDRESS,
+      rewardIndex: 0,
+      minAmount: 0n,
+      remainingAccountInfo: { slices: [] },
+    };
+    // @ts-expect-error the token program is the reward mint's, so it is required
+    getClaimRewardInstruction(input);
+
+    const instruction = getClaimRewardInstruction({
+      ...input,
+      tokenProgram: TOKEN_2022_PROGRAM_ADDRESS,
+    });
+    expect(instruction.accounts[8].address).toBe(TOKEN_2022_PROGRAM_ADDRESS);
   });
 });

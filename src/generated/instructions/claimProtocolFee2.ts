@@ -68,8 +68,7 @@ export type ClaimProtocolFee2Instruction<
   TAccountPool extends string | AccountMeta<string> = string,
   TAccountReserveX extends string | AccountMeta<string> = string,
   TAccountReserveY extends string | AccountMeta<string> = string,
-  TAccountSigner extends string | AccountMeta<string> =
-    "FkU5rQCWQM131skHCpcEbK8P1JrQGsBgqXe55w525SSF",
+  TAccountSigner extends string | AccountMeta<string> = string,
   TAccountPoolAuthority extends string | AccountMeta<string> =
     "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
@@ -180,7 +179,7 @@ export type ClaimProtocolFee2Input<
   pool: TAccountPool;
   reserveX: TAccountReserveX;
   reserveY: TAccountReserveY;
-  signer?: TAccountSigner;
+  signer: TAccountSigner;
   poolAuthority?: TAccountPoolAuthority;
   maxAmount: ClaimProtocolFee2InstructionDataArgs["maxAmount"];
   minAmount: ClaimProtocolFee2InstructionDataArgs["minAmount"];
@@ -307,11 +306,7 @@ export function getClaimProtocolFee2Instruction<
       isSigner: false,
       isWritable: true,
     },
-    signer: {
-      value: input.signer ?? null,
-      isSigner: "either",
-      isWritable: false,
-    },
+    signer: { value: input.signer ?? null, isSigner: true, isWritable: false },
     poolAuthority: {
       value: input.poolAuthority ?? null,
       isSigner: false,
@@ -327,10 +322,6 @@ export function getClaimProtocolFee2Instruction<
   const args = { ...input };
 
   // Resolve default values.
-  if (!accounts.signer.value) {
-    accounts.signer.value =
-      "FkU5rQCWQM131skHCpcEbK8P1JrQGsBgqXe55w525SSF" as Address<"FkU5rQCWQM131skHCpcEbK8P1JrQGsBgqXe55w525SSF">;
-  }
   if (!accounts.poolAuthority.value) {
     accounts.poolAuthority.value =
       "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru" as Address<"FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru">;
