@@ -1,4 +1,4 @@
-import type { TickRange } from "../types";
+import type { TickRange } from "../generated";
 import type { LiquidityRange } from "./shape";
 import type { TickWeight } from "./weights";
 

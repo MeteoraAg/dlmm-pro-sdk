@@ -1,239 +1,285 @@
-import { BN } from "@coral-xyz/anchor";
 import {
-  AccountLayout,
-  createAssociatedTokenAccountInstruction,
-  createInitializeMint2Instruction,
-  createInitializeMintCloseAuthorityInstruction,
-  createInitializeTransferFeeConfigInstruction,
-  createInitializeTransferHookInstruction,
-  createMintToInstruction,
-  ExtensionType,
-  getAssociatedTokenAddressSync,
-  getMintLen,
-  MINT_SIZE,
-  MintLayout,
-  NATIVE_MINT,
-  TOKEN_PROGRAM_ID,
-  TOKEN_2022_PROGRAM_ID,
-} from "@solana/spl-token";
+  generateKeyPairSigner,
+  lamports,
+  type Address,
+  type Instruction,
+  type KeyPairSigner,
+} from "@solana/kit";
+import { getCreateAccountInstruction } from "@solana-program/system";
 import {
-  Keypair,
-  PublicKey,
-  SystemProgram,
-  Transaction,
-  type TransactionInstruction,
-} from "@solana/web3.js";
+  extension,
+  findAssociatedTokenPda,
+  getCreateAssociatedTokenInstruction,
+  getInitializeMint2Instruction,
+  getInitializeMintCloseAuthorityInstruction,
+  getInitializeTransferFeeConfigInstruction,
+  getInitializeTransferHookInstruction,
+  getMintEncoder,
+  getMintSize,
+  getMintToInstruction,
+  getTokenDecoder,
+  TOKEN_2022_PROGRAM_ADDRESS,
+  TOKEN_PROGRAM_ADDRESS,
+} from "@solana-program/token-2022";
+import type { LiteSVM } from "litesvm";
+import { NATIVE_MINT } from "../../src";
 import { MINT_AMOUNT, TOKEN_DECIMALS } from "./constants";
-import type { LiteSVM } from "./litesvm";
 import { sendTransaction } from "./svm";
 
-export function createToken(
+export async function createToken(
   svm: LiteSVM,
-  payer: Keypair,
+  payer: KeyPairSigner,
   decimals = TOKEN_DECIMALS,
-  tokenProgram: PublicKey = TOKEN_PROGRAM_ID,
-): PublicKey {
-  const mint = Keypair.generate();
-  const lamports = svm.minimumBalanceForRentExemption(BigInt(MINT_SIZE));
-  const tx = new Transaction().add(
-    SystemProgram.createAccount({
-      fromPubkey: payer.publicKey,
-      newAccountPubkey: mint.publicKey,
-      lamports: Number(lamports),
-      space: MINT_SIZE,
-      programId: tokenProgram,
-    }),
-    createInitializeMint2Instruction(
-      mint.publicKey,
-      decimals,
-      payer.publicKey,
-      null,
-      tokenProgram,
-    ),
+  tokenProgram: Address = TOKEN_PROGRAM_ADDRESS,
+): Promise<Address> {
+  const mint = await generateKeyPairSigner();
+  const space = getMintSize();
+  await sendTransaction(
+    svm,
+    [
+      getCreateAccountInstruction({
+        payer,
+        newAccount: mint,
+        lamports: svm.minimumBalanceForRentExemption(BigInt(space)),
+        space,
+        programAddress: tokenProgram,
+      }),
+      getInitializeMint2Instruction(
+        {
+          mint: mint.address,
+          decimals,
+          mintAuthority: payer.address,
+          freezeAuthority: null,
+        },
+        { programAddress: tokenProgram },
+      ),
+    ],
+    payer,
   );
-  sendTransaction(svm, tx, [payer, mint]);
-  return mint.publicKey;
+  return mint.address;
 }
 
-export function createToken2022WithFreeze(
+export async function createToken2022WithFreeze(
   svm: LiteSVM,
-  payer: Keypair,
+  payer: KeyPairSigner,
   decimals = TOKEN_DECIMALS,
-): PublicKey {
-  const mint = Keypair.generate();
-  const lamports = svm.minimumBalanceForRentExemption(BigInt(MINT_SIZE));
-  const tx = new Transaction().add(
-    SystemProgram.createAccount({
-      fromPubkey: payer.publicKey,
-      newAccountPubkey: mint.publicKey,
-      lamports: Number(lamports),
-      space: MINT_SIZE,
-      programId: TOKEN_2022_PROGRAM_ID,
-    }),
-    createInitializeMint2Instruction(
-      mint.publicKey,
-      decimals,
-      payer.publicKey,
-      payer.publicKey,
-      TOKEN_2022_PROGRAM_ID,
-    ),
+): Promise<Address> {
+  const mint = await generateKeyPairSigner();
+  const space = getMintSize();
+  await sendTransaction(
+    svm,
+    [
+      getCreateAccountInstruction({
+        payer,
+        newAccount: mint,
+        lamports: svm.minimumBalanceForRentExemption(BigInt(space)),
+        space,
+        programAddress: TOKEN_2022_PROGRAM_ADDRESS,
+      }),
+      getInitializeMint2Instruction({
+        mint: mint.address,
+        decimals,
+        mintAuthority: payer.address,
+        freezeAuthority: payer.address,
+      }),
+    ],
+    payer,
   );
-  sendTransaction(svm, tx, [payer, mint]);
-  return mint.publicKey;
+  return mint.address;
 }
 
 export type Token2022MintExtension =
   | {
-      type: ExtensionType.TransferFeeConfig;
+      type: "TransferFeeConfig";
       transferFeeBasisPoints: number;
       maximumFee: bigint;
     }
-  | { type: ExtensionType.MintCloseAuthority }
-  | { type: ExtensionType.TransferHook; programId: PublicKey };
+  | { type: "MintCloseAuthority" }
+  | { type: "TransferHook"; programAddress: Address };
 
 function initializeExtension(
-  mint: PublicKey,
-  authority: PublicKey,
-  extension: Token2022MintExtension,
-): TransactionInstruction {
-  switch (extension.type) {
-    case ExtensionType.TransferFeeConfig:
-      return createInitializeTransferFeeConfigInstruction(
+  mint: Address,
+  authority: Address,
+  mintExtension: Token2022MintExtension,
+): Instruction {
+  switch (mintExtension.type) {
+    case "TransferFeeConfig":
+      return getInitializeTransferFeeConfigInstruction({
+        mint,
+        transferFeeConfigAuthority: authority,
+        withdrawWithheldAuthority: authority,
+        transferFeeBasisPoints: mintExtension.transferFeeBasisPoints,
+        maximumFee: mintExtension.maximumFee,
+      });
+    case "MintCloseAuthority":
+      return getInitializeMintCloseAuthorityInstruction({
+        mint,
+        closeAuthority: authority,
+      });
+    case "TransferHook":
+      return getInitializeTransferHookInstruction({
         mint,
         authority,
+        programId: mintExtension.programAddress,
+      });
+  }
+}
+
+function toExtension(
+  authority: Address,
+  mintExtension: Token2022MintExtension,
+) {
+  switch (mintExtension.type) {
+    case "TransferFeeConfig": {
+      const fee = {
+        epoch: 0n,
+        maximumFee: mintExtension.maximumFee,
+        transferFeeBasisPoints: mintExtension.transferFeeBasisPoints,
+      };
+      return extension("TransferFeeConfig", {
+        transferFeeConfigAuthority: authority,
+        withdrawWithheldAuthority: authority,
+        withheldAmount: 0n,
+        olderTransferFee: fee,
+        newerTransferFee: fee,
+      });
+    }
+    case "MintCloseAuthority":
+      return extension("MintCloseAuthority", { closeAuthority: authority });
+    case "TransferHook":
+      return extension("TransferHook", {
         authority,
-        extension.transferFeeBasisPoints,
-        extension.maximumFee,
-        TOKEN_2022_PROGRAM_ID,
-      );
-    case ExtensionType.MintCloseAuthority:
-      return createInitializeMintCloseAuthorityInstruction(
-        mint,
-        authority,
-        TOKEN_2022_PROGRAM_ID,
-      );
-    case ExtensionType.TransferHook:
-      return createInitializeTransferHookInstruction(
-        mint,
-        authority,
-        extension.programId,
-        TOKEN_2022_PROGRAM_ID,
-      );
+        programId: mintExtension.programAddress,
+      });
   }
 }
 
 /** A Token-2022 mint with `payer` as the mint authority and every extension authority. */
-export function createToken2022Mint(
+export async function createToken2022Mint(
   svm: LiteSVM,
-  payer: Keypair,
+  payer: KeyPairSigner,
   extensions: Token2022MintExtension[],
-): PublicKey {
-  const mint = Keypair.generate();
-  const space = getMintLen(extensions.map((extension) => extension.type));
-  const tx = new Transaction().add(
-    SystemProgram.createAccount({
-      fromPubkey: payer.publicKey,
-      newAccountPubkey: mint.publicKey,
-      lamports: Number(svm.minimumBalanceForRentExemption(BigInt(space))),
-      space,
-      programId: TOKEN_2022_PROGRAM_ID,
-    }),
-    ...extensions.map((extension) =>
-      initializeExtension(mint.publicKey, payer.publicKey, extension),
-    ),
-    createInitializeMint2Instruction(
-      mint.publicKey,
-      TOKEN_DECIMALS,
-      payer.publicKey,
-      null,
-      TOKEN_2022_PROGRAM_ID,
-    ),
+): Promise<Address> {
+  const mint = await generateKeyPairSigner();
+  const space = getMintSize(
+    extensions.map((item) => toExtension(payer.address, item)),
   );
-  sendTransaction(svm, tx, [payer, mint]);
-  return mint.publicKey;
+  await sendTransaction(
+    svm,
+    [
+      getCreateAccountInstruction({
+        payer,
+        newAccount: mint,
+        lamports: svm.minimumBalanceForRentExemption(BigInt(space)),
+        space,
+        programAddress: TOKEN_2022_PROGRAM_ADDRESS,
+      }),
+      ...extensions.map((item) =>
+        initializeExtension(mint.address, payer.address, item),
+      ),
+      getInitializeMint2Instruction({
+        mint: mint.address,
+        decimals: TOKEN_DECIMALS,
+        mintAuthority: payer.address,
+        freezeAuthority: null,
+      }),
+    ],
+    payer,
+  );
+  return mint.address;
 }
 
 /** Puts the native mint in place; LiteSVM does not ship it. */
 export function createNativeMint(svm: LiteSVM): void {
-  const data = Buffer.alloc(MintLayout.span);
-  MintLayout.encode(
-    {
-      mintAuthorityOption: 0,
-      mintAuthority: PublicKey.default,
+  const data = new Uint8Array(
+    getMintEncoder().encode({
+      mintAuthority: null,
       supply: 0n,
       decimals: 9,
       isInitialized: true,
-      freezeAuthorityOption: 0,
-      freezeAuthority: PublicKey.default,
-    },
-    data,
+      freezeAuthority: null,
+      extensions: null,
+    }),
   );
-  svm.setAccount(NATIVE_MINT, {
-    lamports: Number(svm.minimumBalanceForRentExemption(BigInt(data.length))),
+  svm.setAccount({
+    address: NATIVE_MINT,
+    lamports: lamports(svm.minimumBalanceForRentExemption(BigInt(data.length))),
     data,
-    owner: TOKEN_PROGRAM_ID,
+    programAddress: TOKEN_PROGRAM_ADDRESS,
     executable: false,
+    space: BigInt(data.length),
   });
 }
 
-export function getOrCreateAssociatedTokenAccount(
-  svm: LiteSVM,
-  payer: Keypair,
-  mint: PublicKey,
-  owner: PublicKey,
-  tokenProgram: PublicKey = TOKEN_PROGRAM_ID,
-): PublicKey {
-  const ata = getAssociatedTokenAddressSync(mint, owner, true, tokenProgram);
-  if (svm.getAccount(ata)) {
-    return ata;
-  }
-
-  const tx = new Transaction().add(
-    createAssociatedTokenAccountInstruction(
-      payer.publicKey,
-      ata,
-      owner,
-      mint,
-      tokenProgram,
-    ),
-  );
-  sendTransaction(svm, tx, [payer]);
+export async function associatedTokenAddress(
+  mint: Address,
+  owner: Address,
+  tokenProgram: Address = TOKEN_PROGRAM_ADDRESS,
+): Promise<Address> {
+  const [ata] = await findAssociatedTokenPda({ mint, owner, tokenProgram });
   return ata;
 }
 
-export function mintSplTokenTo(
+export async function getOrCreateAssociatedTokenAccount(
   svm: LiteSVM,
-  payer: Keypair,
-  mint: PublicKey,
-  recipient: PublicKey,
-  tokenProgram: PublicKey = TOKEN_PROGRAM_ID,
+  payer: KeyPairSigner,
+  mint: Address,
+  owner: Address,
+  tokenProgram: Address = TOKEN_PROGRAM_ADDRESS,
+): Promise<Address> {
+  const ata = await associatedTokenAddress(mint, owner, tokenProgram);
+  if (svm.getAccount(ata).exists) {
+    return ata;
+  }
+
+  await sendTransaction(
+    svm,
+    [
+      getCreateAssociatedTokenInstruction({
+        payer,
+        ata,
+        owner,
+        mint,
+        tokenProgram,
+      }),
+    ],
+    payer,
+  );
+  return ata;
+}
+
+export async function mintSplTokenTo(
+  svm: LiteSVM,
+  payer: KeyPairSigner,
+  mint: Address,
+  recipient: Address,
+  tokenProgram: Address = TOKEN_PROGRAM_ADDRESS,
   amount: bigint = MINT_AMOUNT,
-): PublicKey {
-  const ata = getOrCreateAssociatedTokenAccount(
+): Promise<Address> {
+  const ata = await getOrCreateAssociatedTokenAccount(
     svm,
     payer,
     mint,
     recipient,
     tokenProgram,
   );
-  const tx = new Transaction().add(
-    createMintToInstruction(
-      mint,
-      ata,
-      payer.publicKey,
-      amount,
-      [],
-      tokenProgram,
-    ),
+  await sendTransaction(
+    svm,
+    [
+      getMintToInstruction(
+        { mint, token: ata, mintAuthority: payer, amount },
+        { programAddress: tokenProgram },
+      ),
+    ],
+    payer,
   );
-  sendTransaction(svm, tx, [payer]);
   return ata;
 }
 
-export function getTokenAmount(svm: LiteSVM, ata: PublicKey): BN {
+export function getTokenAmount(svm: LiteSVM, ata: Address): bigint {
   const info = svm.getAccount(ata);
-  if (!info || info.data.length === 0) {
-    return new BN(0);
+  if (!info.exists || info.data.length === 0) {
+    return 0n;
   }
-  return new BN(AccountLayout.decode(Buffer.from(info.data)).amount.toString());
+  return getTokenDecoder().decode(info.data).amount;
 }

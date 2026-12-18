@@ -1,20 +1,25 @@
-import type { IdlAccounts, IdlTypes } from "@coral-xyz/anchor";
-import type { PublicKey } from "@solana/web3.js";
-import type BN from "bn.js";
-import type { AccessRegistry } from "./idl/access-registry/access_registry";
-import type { DlmmPro } from "./idl/dlmm-pro/dlmm_pro";
+import type { Address, None, ReadonlyUint8Array, Some } from "@solana/kit";
+import type {
+  Pool,
+  PoolActivationParameters,
+  TickArrayBitmapExtension,
+} from "./generated";
 
-export type Pool = IdlAccounts<DlmmPro>["pool"];
-export type StaticConfig = IdlAccounts<DlmmPro>["staticConfig"];
-export type DynamicConfig = IdlAccounts<DlmmPro>["dynamicConfig"];
-export type PositionArray = IdlAccounts<DlmmPro>["positionArray"];
-export type LimitOrder = IdlAccounts<DlmmPro>["limitOrder"];
-export type TickArray = IdlAccounts<DlmmPro>["tickArray"];
-export type TickArrayBitmapExtension =
-  IdlAccounts<DlmmPro>["tickArrayBitmapExtension"];
-export type Operator = IdlAccounts<DlmmPro>["operator"];
-export type Oracle = IdlAccounts<DlmmPro>["oracle"];
-export type CircuitBreaker = IdlAccounts<DlmmPro>["circuitBreaker"];
+/**
+ * A generated parameter struct as the builders take it: `null` where the
+ * struct has a Kit `Option`.
+ */
+export type NullableOptions<T> = T extends None
+  ? null
+  : T extends Some<infer TValue>
+    ? NullableOptions<TValue>
+    : T extends ReadonlyUint8Array | bigint | boolean | number | string
+      ? T
+      : T extends (infer TItem)[]
+        ? NullableOptions<TItem>[]
+        : T extends object
+          ? { [K in keyof T]: NullableOptions<T[K]> }
+          : T;
 
 // Fields the tick-array bitmap walk reads.
 export type PoolBitmapState = Pick<
@@ -29,79 +34,16 @@ export type BitmapExtensionState = Pick<
   "positiveBitmap" | "negativeBitmap"
 >;
 
-export type TokenBadge = IdlAccounts<AccessRegistry>["tokenBadge"];
-
-export type TickRange = IdlTypes<DlmmPro>["tickRange"];
-export type RemainingAccountsInfo = IdlTypes<DlmmPro>["remainingAccountsInfo"];
-export type RemainingAccountsSlice =
-  IdlTypes<DlmmPro>["remainingAccountsSlice"];
-export type OpenPositionParameters =
-  IdlTypes<DlmmPro>["openPositionParameters"];
-export type AddLiquidityParameters =
-  IdlTypes<DlmmPro>["addLiquidityParameters"];
-export type AddLiquidityByWeightParameters =
-  IdlTypes<DlmmPro>["addLiquidityByWeightParameters"];
-export type AddLiquidityImbalanceParameters =
-  IdlTypes<DlmmPro>["addLiquidityImbalanceParameters"];
-export type AddLiquidityImbalanceSlippage =
-  IdlTypes<DlmmPro>["addLiquidityImbalanceSlippage"];
-export type SqrtPriceSlippage = IdlTypes<DlmmPro>["sqrtPriceSlippage"];
-export type RemoveLiquidityParameters =
-  IdlTypes<DlmmPro>["removeLiquidityParameters"];
-export type RemoveLiquidityByBpsParameters =
-  IdlTypes<DlmmPro>["removeLiquidityByBpsParameters"];
-export type RemovePositionParameters =
-  IdlTypes<DlmmPro>["removePositionParameters"];
-export type SwapExactInParameters = IdlTypes<DlmmPro>["swapExactInParameters"];
-export type SwapPartialFillParameters =
-  IdlTypes<DlmmPro>["swapPartialFillParameters"];
-export type FeeLimit = IdlTypes<DlmmPro>["feeLimit"];
-export type StaticConfigParameters =
-  IdlTypes<DlmmPro>["staticConfigParameters"];
-export type DynamicConfigParameters =
-  IdlTypes<DlmmPro>["dynamicConfigParameters"];
-export type OpenLimitOrderParameters =
-  IdlTypes<DlmmPro>["openLimitOrderParameters"];
-export type CancelLimitOrderParameters =
-  IdlTypes<DlmmPro>["cancelLimitOrderParameters"];
-export type ClaimPartnerFeeParameters =
-  IdlTypes<DlmmPro>["claimPartnerFeeParameters"];
-export type TickLimitOrderAmount = IdlTypes<DlmmPro>["tickLimitOrderAmount"];
-export type RelativeTick = IdlTypes<DlmmPro>["relativeTick"];
-export type SetRewardEmissionParameters =
-  IdlTypes<DlmmPro>["setRewardEmissionParameters"];
-export type LockVestingPositionParameters =
-  IdlTypes<DlmmPro>["lockVestingPositionParameters"];
-export type LockPermanentPositionParameters =
-  IdlTypes<DlmmPro>["lockPermanentPositionParameters"];
-
-export type FeeConfig = IdlTypes<DlmmPro>["feeConfig"];
-export type BaseFeeConfig = IdlTypes<DlmmPro>["baseFeeConfig"];
-export type BaseFeeConfigParameters =
-  IdlTypes<DlmmPro>["baseFeeConfigParameters"];
-export type DynamicFeeConfig = IdlTypes<DlmmPro>["dynamicFeeConfig"];
-export type DynamicFeeParameters = IdlTypes<DlmmPro>["dynamicFeeParameters"];
-export type PoolFeeParameters = IdlTypes<DlmmPro>["poolFeeParameters"];
-export type PoolActivationInfoParameters =
-  IdlTypes<DlmmPro>["poolActivationInfoParameters"];
-export type PoolActivationParameters =
-  IdlTypes<DlmmPro>["poolActivationParameters"];
-export type InitializePoolWithDynamicParameters =
-  IdlTypes<DlmmPro>["initializePoolWithDynamicParameters"];
-export type VariableFee = IdlTypes<DlmmPro>["variableFee"];
-export type PoolPartner = IdlTypes<DlmmPro>["poolPartner"];
-export type PositionVesting = IdlTypes<DlmmPro>["positionVesting"];
-
 export type DecodedPoolRewardInfo = {
-  mint: PublicKey;
-  vault: PublicKey;
-  authority: PublicKey;
-  emissionPerSecond: BN;
-  openTime: BN;
-  endTime: BN;
-  lastUpdateTime: BN;
-  cumulativeSecondsWithEmptyLiquidityReward: BN;
-  rewardGrowthGlobal: BN;
+  mint: Address;
+  vault: Address;
+  authority: Address;
+  emissionPerSecond: bigint;
+  openTime: bigint;
+  endTime: bigint;
+  lastUpdateTime: bigint;
+  cumulativeSecondsWithEmptyLiquidityReward: bigint;
+  rewardGrowthGlobal: bigint;
   rewardTokenFlag: number;
 };
 
@@ -112,21 +54,21 @@ export type DecodedPoolExtensions = {
 };
 
 export type DecodedPosition = {
-  unlockedLiquidity: BN;
-  permanentLockedLiquidity: BN;
-  vestingLiquidity: BN;
-  releasedVestingLiquidity: BN;
-  feeGrowthCheckpointX: BN;
-  feeGrowthCheckpointY: BN;
-  feePendingX: BN;
-  feePendingY: BN;
+  unlockedLiquidity: bigint;
+  permanentLockedLiquidity: bigint;
+  vestingLiquidity: bigint;
+  releasedVestingLiquidity: bigint;
+  feeGrowthCheckpointX: bigint;
+  feeGrowthCheckpointY: bigint;
+  feePendingX: bigint;
+  feePendingY: bigint;
   tickLowerId: number;
   tickUpperId: number;
 };
 
 export type DecodedPositionRewardInfo = {
-  growthInsideCheckpoint: BN;
-  pendingAmount: BN;
+  growthInsideCheckpoint: bigint;
+  pendingAmount: bigint;
 };
 
 export type DecodedPositionWithReward = DecodedPosition & {
@@ -138,26 +80,26 @@ export type DecodePositionsOpts = {
 };
 
 export type DecodedTick = {
-  sqrtPrice: BN;
-  liquidityNet: BN;
-  liquidityGross: BN;
-  feeGrowthOutsideX: BN;
-  feeGrowthOutsideY: BN;
-  refCount: BN;
+  sqrtPrice: bigint;
+  liquidityNet: bigint;
+  liquidityGross: bigint;
+  feeGrowthOutsideX: bigint;
+  feeGrowthOutsideY: bigint;
+  refCount: bigint;
   tickId: number;
   limitOrderAskSide: number;
-  openOrderAmount: BN;
-  totalProcessingOrderAmount: BN;
-  processedOrderRemainingAmount: BN;
-  orderAge: BN;
-  fulfilledOrderAmountX: BN;
-  fulfilledOrderAmountY: BN;
-  limitOrderFeeAskSide: BN;
-  limitOrderFeeBidSide: BN;
+  openOrderAmount: bigint;
+  totalProcessingOrderAmount: bigint;
+  processedOrderRemainingAmount: bigint;
+  orderAge: bigint;
+  fulfilledOrderAmountX: bigint;
+  fulfilledOrderAmountY: bigint;
+  limitOrderFeeAskSide: bigint;
+  limitOrderFeeBidSide: bigint;
 };
 
 export type DecodedTickWithReward = DecodedTick & {
-  rewardGrowthsOutside: BN[];
+  rewardGrowthsOutside: bigint[];
 };
 
 export type DecodeTicksOpts = {
@@ -165,15 +107,15 @@ export type DecodeTicksOpts = {
 };
 
 export type DecodedLimitOrderData = {
-  amount: BN;
-  age: BN;
+  amount: bigint;
+  age: bigint;
   tickId: number;
   isAsk: number;
 };
 
 export type DecodedObservation = {
-  lastUpdatedTimestamp: BN;
-  tickCumulative: BN;
+  lastUpdatedTimestamp: bigint;
+  tickCumulative: bigint;
 };
 
 export enum Rounding {

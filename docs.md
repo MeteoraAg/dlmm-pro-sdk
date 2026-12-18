@@ -4,8 +4,8 @@
 
 - [Client](#client)
   - [DlmmProClient](#dlmmproclient)
-  - [createDlmmProProgram](#createdlmmproprogram)
-  - [createAccessRegistryProgram](#createaccessregistryprogram)
+  - [Sending a Transaction](#sending-a-transaction)
+  - [Generated Client](#generated-client)
 
 - [Pool Functions](#pool-functions)
   - [quoteExactIn](#quoteexactin)
@@ -143,30 +143,27 @@
 
 ### DlmmProClient
 
-Entry point. Holds the connection, the Anchor program, and one service per
-area.
+Entry point. Holds the RPC and one service per area.
 
 **Function**
 
 ```typescript
-new DlmmProClient(connection, commitment?, programId?)
+new DlmmProClient(rpc, programAddress?)
 ```
 
 **Parameters**
 
 ```typescript
-connection: Connection; // RPC connection
-commitment?: Commitment; // Commitment for every account read; default "confirmed"
-programId?: PublicKey; // DLMM Pro program; default DLMM_PRO_PROGRAM_ID
+rpc: DlmmProRpc; // A Kit RPC with getAccountInfo and getMultipleAccounts, such as createSolanaRpc(url)
+programAddress?: Address; // DLMM Pro program; default DLMM_PRO_PROGRAM_ADDRESS
 ```
 
 **Returns**
 
 ```typescript
 class DlmmProClient {
-  connection: Connection;
-  commitment: Commitment;
-  program: Program<DlmmProTypes>; // createDlmmProProgram(connection, programId)
+  rpc: DlmmProRpc;
+  programAddress: Address;
   pool: PoolService; // Pool Functions
   position: PositionService; // Position Functions
   limitOrder: LimitOrderService; // Limit Order Functions
@@ -178,79 +175,228 @@ class DlmmProClient {
 **Example**
 
 ```typescript
-import { Connection } from "@solana/web3.js";
+import { createSolanaRpc } from "@solana/kit";
 import { DlmmProClient } from "@meteora-ag/dlmm-pro-sdk";
 
-const connection = new Connection("https://api.mainnet-beta.solana.com");
-const client = new DlmmProClient(connection);
+const rpc = createSolanaRpc("https://api.mainnet-beta.solana.com");
+const client = new DlmmProClient(rpc);
 ```
 
 **Notes**
 
-- Builders return `{ tx, ... }`. `tx` is an unsigned `Transaction` with
-  `feePayer` set and no recent blockhash; each builder lists its signers.
-  `sendAndConfirmTransaction(connection, tx, signers)` fills in the blockhash.
+- Builders return `{ instructions, ... }`. `instructions` are the Kit
+  instructions of one transaction, in order, without a fee payer or a
+  lifetime; see [Sending a Transaction](#sending-a-transaction).
+- A builder parameter is a `TransactionSigner` when its account signs and an
+  `Address` otherwise. The signers are attached to the instructions, so
+  `signTransactionMessageWithSigners` signs with each of them. For a key that
+  signs somewhere else, pass `createNoopSigner(address)`.
 - User token accounts are optional and default to the associated token
   account of the wallet each parameter names. The builder creates a missing
-  associated token account, with the fee payer funding it. For native SOL it
+  associated token account, with the builder's `payer` funding it, or its
+  signer when it takes no `payer`. For native SOL it
   also wraps the shortfall of the amount being paid from the owner's lamports
   and closes the owner's wrapped-SOL account at the end, so the owner signs.
   A delegate withdrawing native SOL leaves that account open. An account
-  passed explicitly is used as is. `initializeLaunchPool` wraps 1 lamport when
-  its SOL proof account is empty.
+  passed explicitly is used as is, unless it is that associated token
+  account. `initializeLaunchPool` wraps 1 lamport when its SOL proof account
+  is empty.
 - Builders read the accounts they need (pool, mints, transfer-hook accounts)
-  at the client's commitment.
-- `state.fetchTokenBadge` always reads `ACCESS_REGISTRY_PROGRAM_ID`.
-- Operator and admin instructions are not wrapped. Build them with
-  `client.program.methods.<instruction>(...).instruction()` or
-  `.transaction()`; the program has a read-only provider and cannot send.
+  at the default commitment of `rpc`, which is `confirmed` for
+  `createSolanaRpc`.
+- `client.state` throws for an account that is missing, that another program
+  owns, or that is a different account type.
+- `state.fetchTokenBadge` always reads `ACCESS_REGISTRY_PROGRAM_ADDRESS`.
+- Operator and admin instructions are not wrapped. Build them with the
+  instruction builders of the [Generated Client](#generated-client).
 
 ---
 
-### createDlmmProProgram
+### Sending a Transaction
 
-**Function**
-
-```typescript
-createDlmmProProgram(connection, programId?): Program<DlmmProTypes>
-```
-
-**Parameters**
+The SDK builds instructions and leaves the transaction to the caller. This
+helper puts them in a transaction message, signs with the fee payer and with
+every signer the instructions carry, and sends it. The examples in this
+document use it as `send`.
 
 ```typescript
-connection: Connection; // RPC connection
-programId?: PublicKey; // Default DLMM_PRO_PROGRAM_ID
+import {
+  appendTransactionMessageInstructions,
+  assertIsTransactionWithBlockhashLifetime,
+  createSolanaRpcSubscriptions,
+  createTransactionMessage,
+  pipe,
+  sendAndConfirmTransactionFactory,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  signTransactionMessageWithSigners,
+  type Instruction,
+  type TransactionSigner,
+} from "@solana/kit";
+
+const rpcSubscriptions = createSolanaRpcSubscriptions(
+  "wss://api.mainnet-beta.solana.com",
+);
+const sendAndConfirm = sendAndConfirmTransactionFactory({
+  rpc,
+  rpcSubscriptions,
+});
+
+async function send(instructions: Instruction[], feePayer: TransactionSigner) {
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
+  const message = pipe(
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayerSigner(feePayer, m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+  );
+  const transaction = await signTransactionMessageWithSigners(message);
+  assertIsTransactionWithBlockhashLifetime(transaction);
+  await sendAndConfirm(transaction, { commitment: "confirmed" });
+}
 ```
 
-**Returns**
+The transaction version is the caller's choice: the builders return the same
+instructions for every version, and the helper above sends them as version 0.
+A version 1 transaction has no default limits. Its compute unit limit and its
+loaded accounts data size limit are zero until the message sets them, and it
+fails with `MaxLoadedAccountsDataSizeExceeded` when they are left out. This
+variant of the helper takes both from a simulation. It uses the imports and
+`sendAndConfirm` of the helper above.
 
-An Anchor `Program` with a read-only provider.
+```typescript
+import {
+  estimateResourceLimitsFactory,
+  setTransactionMessageComputeUnitLimit,
+  setTransactionMessageLoadedAccountsDataSizeLimit,
+} from "@solana/kit";
+
+const estimateResourceLimits = estimateResourceLimitsFactory({ rpc });
+
+async function send(instructions: Instruction[], feePayer: TransactionSigner) {
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
+  const message = pipe(
+    createTransactionMessage({ version: 1 }),
+    (m) => setTransactionMessageFeePayerSigner(feePayer, m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+  );
+  const { computeUnitLimit, loadedAccountsDataSizeLimit } =
+    await estimateResourceLimits(message);
+  const transaction = await signTransactionMessageWithSigners(
+    pipe(
+      message,
+      (m) =>
+        setTransactionMessageComputeUnitLimit(
+          Math.min(Math.ceil(computeUnitLimit * 1.2), 1_400_000),
+          m,
+        ),
+      (m) =>
+        setTransactionMessageLoadedAccountsDataSizeLimit(
+          Math.ceil(loadedAccountsDataSizeLimit / 32_768) * 32_768,
+          m,
+        ),
+    ),
+  );
+  assertIsTransactionWithBlockhashLifetime(transaction);
+  await sendAndConfirm(transaction, { commitment: "confirmed" });
+}
+```
 
 **Notes**
 
-- For another deployment, the IDL's address and the pool-authority PDA it
-  embeds are rewritten to `programId`.
+- Any signer can be the fee payer. It need not be a signer of the
+  instructions.
+- The builders add no compute budget instructions.
+- The version 1 helper sets the compute unit limit 20% over what the
+  simulation used, up to the maximum of 1,400,000, because an instruction such
+  as a swap can cost more by the time it lands. It rounds the loaded accounts
+  data size up to the next 32 KiB, which leaves room for an account that is
+  created or grows after the simulation.
+- On version 1 the limits and the priority fee are fields of the message, and
+  compute budget instructions do nothing. The priority fee is a total in
+  lamports, set with `setTransactionMessagePriorityFeeLamports`. On version 0
+  it is a price per compute unit, set with
+  `setTransactionMessageComputeUnitPrice`.
+- A version 1 transaction holds up to 4,096 bytes and 64 accounts, and cannot
+  use address lookup tables.
+- A wallet that does not support version 1 rejects the signing request.
+  `getTransaction` returns a version 1 transaction only when
+  `maxSupportedTransactionVersion` is `1`.
+- `initializePoolWithStaticConfig` marks the config's pool creator authority
+  as a signer even when its signer is not passed. Attach it with
+  `addSignersToTransactionMessage` before signing.
 
 ---
 
-### createAccessRegistryProgram
+### Generated Client
 
-**Function**
+The SDK exports a client generated from the IDL with
+[Codama](https://github.com/codama-idl/codama). It covers every instruction,
+account and event of the program, including what the services do not wrap.
+
+| Export                                                                          | For each    | Example                                                        |
+| ------------------------------------------------------------------------------- | ----------- | -------------------------------------------------------------- |
+| `get<Name>Instruction(input, config?)`                                          | Instruction | `getIncreaseOracleLengthInstruction`                           |
+| `parse<Name>Instruction(instruction)`                                           | Instruction | `parseSwapInstruction`                                         |
+| `fetch<Name>`, `fetchMaybe<Name>`, `fetchAll<Name>`, `fetchAllMaybe<Name>`      | Account     | `fetchAllPool(rpc, addresses)`                                 |
+| `decode<Name>`, `get<Name>Decoder()`, `get<Name>Size()`, `<NAME>_DISCRIMINATOR` | Account     | `decodePool(encodedAccount)`                                   |
+| `get<Name>EventDecoder()`, `<NAME>_EVENT_DISCRIMINATOR`                         | Event       | `getEvtSwapEventDecoder()`                                     |
+| `DLMM_PRO_ERROR__<NAME>`, `getDlmmProErrorMessage(code)`, `isDlmmProError(...)` | Error       | `DLMM_PRO_ERROR__NOTHING_FILLED`                               |
+| `identifyDlmmProInstruction`, `identifyDlmmProAccount`, `identifyDlmmProEvent`  | Program     | `identifyDlmmProInstruction(instruction)`                      |
+| `dlmmProProgram()`                                                              | Program     | A plugin for a Kit client built with `createClient().use(...)` |
+
+**Example**
 
 ```typescript
-createAccessRegistryProgram(connection): Program<AccessRegistryTypes>
+const instruction = getIncreaseOracleLengthInstruction(
+  {
+    oracle: await deriveOracle(pool, programAddress),
+    poolAuthority: await derivePoolAuthority(programAddress),
+    payer,
+    eventAuthority: await deriveEventAuthority(programAddress),
+    program: programAddress,
+    lengthToAdd: 10,
+  },
+  { programAddress },
+);
+
+const pools = await fetchAllPool(rpc, [poolA, poolB]);
+
+if (
+  identifyDlmmProInstruction(instruction) ===
+  DlmmProInstruction.IncreaseOracleLength
+) {
+  const { accounts, data } = parseIncreaseOracleLengthInstruction(instruction);
+}
 ```
 
-**Parameters**
+**Notes**
 
-```typescript
-connection: Connection; // RPC connection
-```
-
-**Returns**
-
-An Anchor `Program` for `ACCESS_REGISTRY_PROGRAM_ID` with a read-only
-provider.
+- An instruction builder is synchronous and reads nothing, so it takes every
+  account. `eventAuthority` is `deriveEventAuthority(programAddress)` and
+  `program` is the program address.
+- `poolAuthority` defaults to the pool authority of `DLMM_PRO_PROGRAM_ADDRESS`.
+  For another deployment pass `derivePoolAuthority(programAddress)`, and the
+  program address as `config.programAddress`.
+- Remaining accounts are not part of an input. Append them to the
+  instruction's `accounts`.
+- An option inside a parameter struct takes `null` for none in the services
+  and a Kit `Option` or `null` in the generated builders.
+- The generated `fetch` and `decode` functions do not check the account's
+  owner or its discriminator. `client.state` checks both.
+- The `identify` and `parse` functions do not check an instruction's
+  `programAddress`; check it before parsing. An optional account that was left
+  out holds the program address, and a parser returns `undefined` for it only
+  when that is `DLMM_PRO_PROGRAM_ADDRESS`. For another deployment, compare the
+  account's address with `instruction.programAddress`.
+- `isDlmmProError` without a `code` is true for any custom error raised under
+  an instruction of the program: its own errors, Anchor's (codes below 6000)
+  and those of a program it calls. `getDlmmProErrorMessage` has a message only
+  for the `DLMM_PRO_ERROR__<NAME>` codes.
+- An `emit_cpi!` event is the data of an inner instruction: 8 bytes of Anchor's
+  event tag, then the event's discriminator and fields. Decode it with
+  `get<Name>EventDecoder().decode(data, 8)`.
 
 ---
 
@@ -271,11 +417,11 @@ quoteExactIn(params: QuoteExactInRequest): Promise<QuoteExactInResponse>
 
 ```typescript
 type QuoteExactInRequest = {
-  pool: PublicKey; // Pool address
-  inputAmount: BN; // Amount sent, before the input mint's transfer fee
+  pool: Address; // Pool address
+  inputAmount: bigint; // Amount sent, before the input mint's transfer fee
   swapForY: boolean; // true sells X for Y, false sells Y for X
   hasReferral?: boolean; // The swap passes a referral account; default false
-  swapper?: PublicKey | null; // Swapping wallet; a whitelisted swapper can quote before activation
+  swapper?: Address | null; // Swapping wallet; a whitelisted swapper can quote before activation
   maxTickArrays?: number; // Initialized tick arrays to load in the swap direction; default 3
 };
 ```
@@ -285,29 +431,28 @@ type QuoteExactInRequest = {
 ```typescript
 type QuoteExactInResponse = {
   quote: QuoteExactInResult; // See quoteExactIn (pure)
-  tickArrays: PublicKey[]; // Pass to swap
-  tickArrayBitmapExtension: PublicKey | null; // Pass to swap; set when the pool has a bitmap extension
+  tickArrays: Address[]; // Pass to swap
+  tickArrayBitmapExtension: Address | null; // Pass to swap; set when the pool has a bitmap extension
 };
 ```
 
 **Example**
 
 ```typescript
-const inputAmount = new BN(1_000_000);
+const inputAmount = 1_000_000n;
 const { quote, tickArrays, tickArrayBitmapExtension } =
   await client.pool.quoteExactIn({
     pool,
     inputAmount,
     swapForY: true,
-    swapper: user.publicKey,
+    swapper: user.address,
   });
-if (!quote.amountLeft.isZero()) {
+if (quote.amountLeft !== 0n) {
   throw new Error("Not enough liquidity in the loaded tick arrays");
 }
 // Accept up to 0.5% less than quoted.
-const minimumOutputAmount = quote.transferFeeExcludedOutAmount
-  .muln(9_950)
-  .divn(10_000);
+const minimumOutputAmount =
+  (quote.transferFeeExcludedOutAmount * 9_950n) / 10_000n;
 ```
 
 **Notes**
@@ -334,29 +479,29 @@ Builds an exact-in swap.
 **Function**
 
 ```typescript
-swap(params: SwapParams): Promise<{ tx: Transaction }>
+swap(params: SwapParams): Promise<{ instructions: Instruction[] }>
 ```
 
 **Parameters**
 
 ```typescript
 type SwapParams = {
-  pool: PublicKey; // Pool address
-  tokenXMint: PublicKey; // Pool token X mint
-  tokenYMint: PublicKey; // Pool token Y mint
-  user: PublicKey; // Pays the input; signer and fee payer
+  pool: Address; // Pool address
+  tokenXMint: Address; // Pool token X mint
+  tokenYMint: Address; // Pool token Y mint
+  user: TransactionSigner; // Pays the input; signer
   swapForY: boolean; // true sells X for Y
-  tickArrays: PublicKey[]; // From quoteExactIn, in traversal order
+  tickArrays: Address[]; // From quoteExactIn, in traversal order
   parameters: {
-    inputAmount: BN; // Exact input, before the input mint's transfer fee
-    minimumOutputAmount: BN; // Least the swapper accepts, after the output mint's transfer fee
+    inputAmount: bigint; // Exact input, before the input mint's transfer fee
+    minimumOutputAmount: bigint; // Least the swapper accepts, after the output mint's transfer fee
   };
-  userTokenIn?: PublicKey; // Pays the input. Default: user's associated token account
-  userTokenOut?: PublicKey; // Receives the output. Default: user's associated token account
-  tokenXProgram?: PublicKey; // Default from the pool's token flag
-  tokenYProgram?: PublicKey; // Default from the pool's token flag
-  tickArrayBitmapExtension?: PublicKey | null; // Default: the pool's extension when it has one
-  referral?: PublicKey | null; // Token account receiving the host fee
+  userTokenIn?: Address; // Pays the input. Default: user's associated token account
+  userTokenOut?: Address; // Receives the output. Default: user's associated token account
+  tokenXProgram?: Address; // Default from the pool's token flag
+  tokenYProgram?: Address; // Default from the pool's token flag
+  tickArrayBitmapExtension?: Address | null; // Default: the pool's extension when it has one
+  referral?: Address | null; // Token account receiving the host fee
   transferHookX?: AccountMeta[]; // Default: resolved from the mint
   transferHookY?: AccountMeta[]; // Default: resolved from the mint
   transferHookReferral?: AccountMeta[]; // Default: resolved from the referral account's mint
@@ -365,23 +510,23 @@ type SwapParams = {
 
 **Returns**
 
-`{ tx }`. Signer: `user`.
+`{ instructions }`. Signer: `user`.
 
 **Example**
 
 ```typescript
 const poolState = await client.state.fetchPool(pool);
-const { tx } = await client.pool.swap({
+const { instructions } = await client.pool.swap({
   pool,
   tokenXMint: poolState.tokenXMint,
   tokenYMint: poolState.tokenYMint,
-  user: user.publicKey,
+  user,
   swapForY: true,
   tickArrays,
   tickArrayBitmapExtension,
   parameters: { inputAmount, minimumOutputAmount },
 });
-await sendAndConfirmTransaction(connection, tx, [user]);
+await send(instructions, user);
 ```
 
 **Notes**
@@ -414,12 +559,12 @@ quotePartialFill(params: QuotePartialFillRequest): Promise<QuotePartialFillRespo
 
 ```typescript
 type QuotePartialFillRequest = {
-  pool: PublicKey; // Pool address
-  inputAmount: BN; // Most the swapper sends, before the input mint's transfer fee
+  pool: Address; // Pool address
+  inputAmount: bigint; // Most the swapper sends, before the input mint's transfer fee
   swapForY: boolean; // true sells X for Y, false sells Y for X
   tickIdLimit: number | null; // Tick the price must not move past; null for no limit
   hasReferral?: boolean; // The swap passes a referral account; default false
-  swapper?: PublicKey | null; // Swapping wallet; a whitelisted swapper can quote before activation
+  swapper?: Address | null; // Swapping wallet; a whitelisted swapper can quote before activation
   maxTickArrays?: number; // Initialized tick arrays to load in the swap direction; default 3
 };
 ```
@@ -429,15 +574,15 @@ type QuotePartialFillRequest = {
 ```typescript
 type QuotePartialFillResponse = {
   quote: QuotePartialFillResult; // See quotePartialFill (pure)
-  tickArrays: PublicKey[]; // Pass to swapPartialFill
-  tickArrayBitmapExtension: PublicKey | null; // Pass to swapPartialFill; set when the pool has a bitmap extension
+  tickArrays: Address[]; // Pass to swapPartialFill
+  tickArrayBitmapExtension: Address | null; // Pass to swapPartialFill; set when the pool has a bitmap extension
 };
 ```
 
 **Example**
 
 ```typescript
-const inputAmount = new BN(1_000_000);
+const inputAmount = 1_000_000n;
 const tickIdLimit = -120; // Sell X until the price reaches tick -120
 const { quote, tickArrays, tickArrayBitmapExtension } =
   await client.pool.quotePartialFill({
@@ -445,7 +590,7 @@ const { quote, tickArrays, tickArrayBitmapExtension } =
     inputAmount,
     swapForY: true,
     tickIdLimit,
-    swapper: user.publicKey,
+    swapper: user.address,
   });
 // The swap takes quote.amountIn and leaves quote.amountLeft with the swapper.
 ```
@@ -483,7 +628,7 @@ price past a tick, and takes only that much from the swapper.
 **Function**
 
 ```typescript
-swapPartialFill(params: SwapPartialFillParams): Promise<{ tx: Transaction }>
+swapPartialFill(params: SwapPartialFillParams): Promise<{ instructions: Instruction[] }>
 ```
 
 **Parameters**
@@ -492,13 +637,13 @@ swapPartialFill(params: SwapPartialFillParams): Promise<{ tx: Transaction }>
 // The accounts are those of swap.
 type SwapPartialFillParams = Omit<SwapParams, "parameters"> & {
   parameters: {
-    inputAmount: BN; // Most the swapper sends, before the input mint's transfer fee
-    minimumOutputAmount: BN; // Least the swapper accepts, after the output mint's transfer fee
+    inputAmount: bigint; // Most the swapper sends, before the input mint's transfer fee
+    minimumOutputAmount: bigint; // Least the swapper accepts, after the output mint's transfer fee
     tickIdLimit: number | null; // Tick the price must not move past; null for no limit
     feeLimit: {
       maxTransferFeeInputMintBps: number | null; // Highest input mint transfer fee, in basis points; null for no bound
       maxTransferFeeOutputMintBps: number | null; // Highest output mint transfer fee, in basis points; null for no bound
-      maxTradingFeeNumerator: BN | null; // Highest trading fee, over FEE_DENOMINATOR; null for no bound
+      maxTradingFeeNumerator: bigint | null; // Highest trading fee, over FEE_DENOMINATOR; null for no bound
     };
   };
 };
@@ -506,25 +651,24 @@ type SwapPartialFillParams = Omit<SwapParams, "parameters"> & {
 
 **Returns**
 
-`{ tx }`. Signer: `user`.
+`{ instructions }`. Signer: `user`.
 
 **Example**
 
 ```typescript
 const poolState = await client.state.fetchPool(pool);
-const { tx } = await client.pool.swapPartialFill({
+const { instructions } = await client.pool.swapPartialFill({
   pool,
   tokenXMint: poolState.tokenXMint,
   tokenYMint: poolState.tokenYMint,
-  user: user.publicKey,
+  user,
   swapForY: true,
   tickArrays,
   tickArrayBitmapExtension,
   parameters: {
     inputAmount,
-    minimumOutputAmount: quote.transferFeeExcludedOutAmount
-      .muln(9_950)
-      .divn(10_000),
+    minimumOutputAmount:
+      (quote.transferFeeExcludedOutAmount * 9_950n) / 10_000n,
     tickIdLimit,
     feeLimit: {
       maxTransferFeeInputMintBps: null,
@@ -533,7 +677,7 @@ const { tx } = await client.pool.swapPartialFill({
     },
   },
 });
-await sendAndConfirmTransaction(connection, tx, [user]);
+await send(instructions, user);
 ```
 
 **Notes**
@@ -572,33 +716,33 @@ without liquidity, without a trade.
 **Function**
 
 ```typescript
-syncPoolPrice(params): Promise<{ tx: Transaction }>
+syncPoolPrice(params): Promise<{ instructions: Instruction[] }>
 ```
 
 **Parameters**
 
 ```typescript
 params: {
-  pool: PublicKey; // Pool address
-  user: PublicKey; // Any wallet the pool lets swap
+  pool: Address; // Pool address
+  user: TransactionSigner; // Any wallet the pool lets swap
   tickId: number; // Tick whose sqrt price the pool moves to
 }
 ```
 
 **Returns**
 
-`{ tx }`. Signer: `user`.
+`{ instructions }`. Signer: `user`.
 
 **Example**
 
 ```typescript
 // Move a pool without liquidity to the price of tick -120.
-const { tx } = await client.pool.syncPoolPrice({
+const { instructions } = await client.pool.syncPoolPrice({
   pool,
-  user: user.publicKey,
+  user,
   tickId: -120,
 });
-await sendAndConfirmTransaction(connection, tx, [user]);
+await send(instructions, user);
 ```
 
 **Notes**
@@ -640,17 +784,18 @@ initializePoolWithStaticConfig(params: InitializePoolWithStaticConfigParams): Pr
 
 ```typescript
 type InitializePoolWithStaticConfigParams = {
-  config: PublicKey; // Static config (deriveStaticConfig)
-  tokenXMint: PublicKey; // Token X mint
-  tokenYMint: PublicKey; // Token Y mint
-  creator: PublicKey; // Recorded as the pool creator
-  payer: PublicKey; // Pays rent and the transaction fee
-  initialSqrtPrice: BN; // sqrt(Y per X) as Q64.64, within MIN_SQRT_PRICE..=MAX_SQRT_PRICE
-  tokenXProgram?: PublicKey; // Default: the mint's owner
-  tokenYProgram?: PublicKey; // Default: the mint's owner
-  tokenBadgeX?: PublicKey | null; // deriveTokenBadge(tokenXMint) when X needs a badge
-  tokenBadgeY?: PublicKey | null; // deriveTokenBadge(tokenYMint) when Y needs a badge
-  tickArrayBitmapExtension?: PublicKey | null; // Default: derived when the initial tick lies outside the inline bitmap
+  config: Address; // Static config (deriveStaticConfig)
+  tokenXMint: Address; // Token X mint
+  tokenYMint: Address; // Token Y mint
+  creator: Address; // Recorded as the pool creator
+  payer: TransactionSigner; // Pays rent
+  poolCreatorAuthority?: TransactionSigner; // The authority the config names, when it names one
+  initialSqrtPrice: bigint; // sqrt(Y per X) as Q64.64, within MIN_SQRT_PRICE..=MAX_SQRT_PRICE
+  tokenXProgram?: Address; // Default: the mint's owner
+  tokenYProgram?: Address; // Default: the mint's owner
+  tokenBadgeX?: Address | null; // deriveTokenBadge(tokenXMint) when X needs a badge
+  tokenBadgeY?: Address | null; // deriveTokenBadge(tokenYMint) when Y needs a badge
+  tickArrayBitmapExtension?: Address | null; // Default: derived when the initial tick lies outside the inline bitmap
 };
 ```
 
@@ -658,34 +803,37 @@ type InitializePoolWithStaticConfigParams = {
 
 ```typescript
 type InitializePoolResult = {
-  tx: Transaction;
-  pool: PublicKey; // derivePool(config, tokenXMint, tokenYMint)
-  oracle: PublicKey;
-  reserveX: PublicKey;
-  reserveY: PublicKey;
-  tickArrayBitmapExtension: PublicKey | null;
-  tokenXProgram: PublicKey;
-  tokenYProgram: PublicKey;
-  tokenBadgeX: PublicKey | null;
-  tokenBadgeY: PublicKey | null;
+  instructions: Instruction[];
+  pool: Address; // derivePool(config, tokenXMint, tokenYMint)
+  oracle: Address;
+  reserveX: Address;
+  reserveY: Address;
+  tickArrayBitmapExtension: Address | null;
+  tokenXProgram: Address;
+  tokenYProgram: Address;
+  tokenBadgeX: Address | null;
+  tokenBadgeY: Address | null;
 };
 ```
 
 Signers: `payer`, and the config's `poolCreatorAuthority` when it is not the
-default key.
+default key. Pass that signer as `poolCreatorAuthority`; without it the
+builder still marks the account as a signer, for a signature added later.
 
 **Example**
 
 ```typescript
-const { tx, pool } = await client.pool.initializePoolWithStaticConfig({
-  config: deriveStaticConfig(0),
-  tokenXMint,
-  tokenYMint,
-  creator: owner.publicKey,
-  payer: owner.publicKey,
-  initialSqrtPrice: getSqrtPriceFromTickId(0),
-});
-await sendAndConfirmTransaction(connection, tx, [owner]);
+const { instructions, pool } = await client.pool.initializePoolWithStaticConfig(
+  {
+    config: await deriveStaticConfig(0),
+    tokenXMint,
+    tokenYMint,
+    creator: owner.address,
+    payer: owner,
+    initialSqrtPrice: getSqrtPriceFromTickId(0),
+  },
+);
+await send(instructions, owner);
 ```
 
 **Notes**
@@ -719,25 +867,25 @@ initializePoolWithDynamicConfig(params: InitializePoolWithDynamicConfigParams): 
 
 ```typescript
 type InitializePoolWithDynamicConfigParams = {
-  config: PublicKey; // Dynamic config (deriveDynamicConfig)
-  poolCreatorAuthority: PublicKey; // The config's authority; signs
-  tokenXMint: PublicKey; // Token X mint
-  tokenYMint: PublicKey; // Token Y mint
-  creator: PublicKey; // Recorded as the pool creator
-  payer: PublicKey; // Pays rent and the transaction fee
-  parameters: InitializePoolWithDynamicParameters;
-  tokenXProgram?: PublicKey; // Default: the mint's owner
-  tokenYProgram?: PublicKey; // Default: the mint's owner
-  tokenBadgeX?: PublicKey | null; // deriveTokenBadge(tokenXMint) when X needs a badge
-  tokenBadgeY?: PublicKey | null; // deriveTokenBadge(tokenYMint) when Y needs a badge
-  tickArrayBitmapExtension?: PublicKey | null; // Default: derived when the initial tick lies outside the inline bitmap
+  config: Address; // Dynamic config (deriveDynamicConfig)
+  poolCreatorAuthority: TransactionSigner; // The config's authority; signs
+  tokenXMint: Address; // Token X mint
+  tokenYMint: Address; // Token Y mint
+  creator: Address; // Recorded as the pool creator
+  payer: TransactionSigner; // Pays rent
+  parameters: NullableOptions<InitializePoolWithDynamicParameters>;
+  tokenXProgram?: Address; // Default: the mint's owner
+  tokenYProgram?: Address; // Default: the mint's owner
+  tokenBadgeX?: Address | null; // deriveTokenBadge(tokenXMint) when X needs a badge
+  tokenBadgeY?: Address | null; // deriveTokenBadge(tokenYMint) when Y needs a badge
+  tickArrayBitmapExtension?: Address | null; // Default: derived when the initial tick lies outside the inline bitmap
 };
 
 type InitializePoolWithDynamicParameters = {
   poolFees: {
     baseFeeParameter: {
       baseFeeMode: number; // BaseFeeMode
-      data: number[]; // 31 bytes from the base-fee encoder for that mode
+      data: ReadonlyUint8Array; // 31 bytes from the base-fee encoder for that mode
     };
     dynamicFeeParameter: {
       maxVolatilityAccumulator: number; // u24
@@ -750,14 +898,14 @@ type InitializePoolWithDynamicParameters = {
   };
   tickSpacing: number; // 1..=MAX_TICK_SPACING
   collectFeeMode: number; // CollectFeeMode
-  initialSqrtPrice: BN; // sqrt(Y per X) as Q64.64
+  initialSqrtPrice: bigint; // sqrt(Y per X) as Q64.64
   activationType: number; // ActivationType
-  activationPoint: BN | null; // Slot or timestamp; only with the ActivationAccess extension
+  activationPoint: bigint | null; // Slot or timestamp; only with the ActivationAccess extension
   extensions: number; // encodePoolExtensions(...)
   poolActivation: {
-    whitelistedSwap: PublicKey; // Swaps before activation
-    whitelistedAddLiquidity: PublicKey; // Deposits before activation
-    whitelistedRemoveLiquidity: PublicKey; // Withdrawals before activation
+    whitelistedSwap: Address; // Swaps before activation
+    whitelistedAddLiquidity: Address; // Deposits before activation
+    whitelistedRemoveLiquidity: Address; // Withdrawals before activation
     activations: PoolActivationInfoParameters[]; // Exactly two, from the activation builders
   } | null; // Required with the ActivationAccess extension, otherwise null
 };
@@ -771,7 +919,7 @@ type InitializePoolWithDynamicParameters = {
 **Example**
 
 ```typescript
-const parameters: InitializePoolWithDynamicParameters = {
+const parameters: NullableOptions<InitializePoolWithDynamicParameters> = {
   poolFees: {
     baseFeeParameter: {
       baseFeeMode: BaseFeeMode.Fixed,
@@ -787,16 +935,17 @@ const parameters: InitializePoolWithDynamicParameters = {
   extensions: encodePoolExtensions([PoolExtension.LiquidityMining]),
   poolActivation: null,
 };
-const { tx, pool } = await client.pool.initializePoolWithDynamicConfig({
-  config: deriveDynamicConfig(poolCreatorAuthority.publicKey, 0),
-  poolCreatorAuthority: poolCreatorAuthority.publicKey,
-  tokenXMint,
-  tokenYMint,
-  creator: owner.publicKey,
-  payer: owner.publicKey,
-  parameters,
-});
-await sendAndConfirmTransaction(connection, tx, [owner, poolCreatorAuthority]);
+const { instructions, pool } =
+  await client.pool.initializePoolWithDynamicConfig({
+    config: await deriveDynamicConfig(poolCreatorAuthority.address, 0),
+    poolCreatorAuthority,
+    tokenXMint,
+    tokenYMint,
+    creator: owner.address,
+    payer: owner,
+    parameters,
+  });
+await send(instructions, owner);
 ```
 
 **Notes**
@@ -831,18 +980,18 @@ initializeLaunchPool(params: InitializeLaunchPoolParams): Promise<InitializePool
 
 ```typescript
 type InitializeLaunchPoolParams = {
-  tokenXMint: PublicKey; // Token X mint
-  tokenYMint: PublicKey; // Token Y mint
-  creator: PublicKey; // Recorded as the pool creator
-  payer: PublicKey; // Pays rent and the transaction fee
-  parameters: InitializePoolWithDynamicParameters; // As for initializePoolWithDynamicConfig
-  userTokenX?: PublicKey; // payer's token X account, non-zero balance. Default: payer's associated token account
-  userTokenY?: PublicKey; // payer's token Y account, non-zero balance. Default: payer's associated token account
-  tokenXProgram?: PublicKey; // Default: the mint's owner
-  tokenYProgram?: PublicKey; // Default: the mint's owner
-  tokenBadgeX?: PublicKey | null; // deriveTokenBadge(tokenXMint) when X needs a badge
-  tokenBadgeY?: PublicKey | null; // deriveTokenBadge(tokenYMint) when Y needs a badge
-  tickArrayBitmapExtension?: PublicKey | null; // Default: derived when the initial tick lies outside the inline bitmap
+  tokenXMint: Address; // Token X mint
+  tokenYMint: Address; // Token Y mint
+  creator: Address; // Recorded as the pool creator
+  payer: TransactionSigner; // Pays rent
+  parameters: NullableOptions<InitializePoolWithDynamicParameters>; // As for initializePoolWithDynamicConfig
+  userTokenX?: Address; // payer's token X account, non-zero balance. Default: payer's associated token account
+  userTokenY?: Address; // payer's token Y account, non-zero balance. Default: payer's associated token account
+  tokenXProgram?: Address; // Default: the mint's owner
+  tokenYProgram?: Address; // Default: the mint's owner
+  tokenBadgeX?: Address | null; // deriveTokenBadge(tokenXMint) when X needs a badge
+  tokenBadgeY?: Address | null; // deriveTokenBadge(tokenYMint) when Y needs a badge
+  tickArrayBitmapExtension?: Address | null; // Default: derived when the initial tick lies outside the inline bitmap
 };
 ```
 
@@ -869,34 +1018,38 @@ Creates the tick array account for one index.
 **Function**
 
 ```typescript
-initializeTickArray(params): Promise<{ tx: Transaction; tickArray: PublicKey }>
+initializeTickArray(params): Promise<{ instructions: Instruction[]; tickArray: Address }>
 ```
 
 **Parameters**
 
 ```typescript
 params: {
-  pool: PublicKey; // Pool address
+  pool: Address; // Pool address
   index: number; // Tick array index (tickIndexFromId)
-  funder: PublicKey; // Pays rent and the transaction fee
+  funder: TransactionSigner; // Pays rent
 }
 ```
 
 **Returns**
 
-`{ tx, tickArray }`. Signer: `funder`.
+`{ instructions, tickArray }`. Signer: `funder`.
 
 **Example**
 
 ```typescript
 const index = tickIndexFromId(tickId, poolState.tickSpacing);
-if (!(await connection.getAccountInfo(deriveTickArray(pool, index)))) {
-  const { tx } = await client.pool.initializeTickArray({
+const tickArray = await fetchEncodedAccount(
+  rpc,
+  await deriveTickArray(pool, index),
+);
+if (!tickArray.exists) {
+  const { instructions } = await client.pool.initializeTickArray({
     pool,
     index,
-    funder: owner.publicKey,
+    funder: owner,
   });
-  await sendAndConfirmTransaction(connection, tx, [owner]);
+  await send(instructions, owner);
 }
 ```
 
@@ -916,21 +1069,21 @@ Creates the pool's tick array bitmap extension.
 **Function**
 
 ```typescript
-initializeTickBitmapExtension(params): Promise<{ tx: Transaction; tickArrayBitmapExtension: PublicKey }>
+initializeTickBitmapExtension(params): Promise<{ instructions: Instruction[]; tickArrayBitmapExtension: Address }>
 ```
 
 **Parameters**
 
 ```typescript
 params: {
-  pool: PublicKey; // Pool address
-  funder: PublicKey; // Pays rent and the transaction fee
+  pool: Address; // Pool address
+  funder: TransactionSigner; // Pays rent
 }
 ```
 
 **Returns**
 
-`{ tx, tickArrayBitmapExtension }`. Signer: `funder`.
+`{ instructions, tickArrayBitmapExtension }`. Signer: `funder`.
 
 **Notes**
 
@@ -947,22 +1100,22 @@ Grows the pool's oracle by `lengthToAdd` observations.
 **Function**
 
 ```typescript
-increaseOracleLength(params): Promise<{ tx: Transaction; oracle: PublicKey }>
+increaseOracleLength(params): Promise<{ instructions: Instruction[]; oracle: Address }>
 ```
 
 **Parameters**
 
 ```typescript
 params: {
-  pool: PublicKey; // Pool address
-  payer: PublicKey; // Pays the extra rent and the transaction fee
+  pool: Address; // Pool address
+  payer: TransactionSigner; // Pays the extra rent
   lengthToAdd: number; // 1..=65535
 }
 ```
 
 **Returns**
 
-`{ tx, oracle }`. Signer: `payer`.
+`{ instructions, oracle }`. Signer: `payer`.
 
 **Notes**
 
@@ -978,25 +1131,25 @@ Withdraws the pool partner's accrued fees.
 **Function**
 
 ```typescript
-claimPartnerFee(params): Promise<{ tx: Transaction }>
+claimPartnerFee(params): Promise<{ instructions: Instruction[] }>
 ```
 
 **Parameters**
 
 ```typescript
 params: {
-  pool: PublicKey; // Pool address
-  tokenXMint: PublicKey; // Pool token X mint
-  tokenYMint: PublicKey; // Pool token Y mint
-  signer: PublicKey; // The pool's partner; fee payer
-  maxAmountX: BN; // Cap on token X claimed, before transfer fees
-  maxAmountY: BN; // Cap on token Y claimed, before transfer fees
-  minAmountX?: BN; // Minimum token X received after transfer fees; default 0
-  minAmountY?: BN; // Minimum token Y received after transfer fees; default 0
-  receiverTokenX?: PublicKey; // Receives token X. Default: signer's associated token account
-  receiverTokenY?: PublicKey; // Receives token Y. Default: signer's associated token account
-  tokenXProgram?: PublicKey; // Default: the mint's owner
-  tokenYProgram?: PublicKey; // Default: the mint's owner
+  pool: Address; // Pool address
+  tokenXMint: Address; // Pool token X mint
+  tokenYMint: Address; // Pool token Y mint
+  signer: TransactionSigner; // The pool's partner
+  maxAmountX: bigint; // Cap on token X claimed, before transfer fees
+  maxAmountY: bigint; // Cap on token Y claimed, before transfer fees
+  minAmountX?: bigint; // Minimum token X received after transfer fees; default 0
+  minAmountY?: bigint; // Minimum token Y received after transfer fees; default 0
+  receiverTokenX?: Address; // Receives token X. Default: signer's associated token account
+  receiverTokenY?: Address; // Receives token Y. Default: signer's associated token account
+  tokenXProgram?: Address; // Default: the mint's owner
+  tokenYProgram?: Address; // Default: the mint's owner
   transferHookX?: AccountMeta[]; // Default: resolved from the mint
   transferHookY?: AccountMeta[]; // Default: resolved from the mint
 }
@@ -1004,21 +1157,21 @@ params: {
 
 **Returns**
 
-`{ tx }`. Signer: `signer`.
+`{ instructions }`. Signer: `signer`.
 
 **Example**
 
 ```typescript
 const poolState = await client.state.fetchPool(pool);
-const { tx } = await client.pool.claimPartnerFee({
+const { instructions } = await client.pool.claimPartnerFee({
   pool,
   tokenXMint: poolState.tokenXMint,
   tokenYMint: poolState.tokenYMint,
-  signer: partner.publicKey,
+  signer: partner,
   maxAmountX: poolState.poolPartner.pendingFeeX,
   maxAmountY: poolState.poolPartner.pendingFeeY,
 });
-await sendAndConfirmTransaction(connection, tx, [partner]);
+await send(instructions, partner);
 ```
 
 **Notes**
@@ -1054,18 +1207,18 @@ The liquidity builders share these fields:
 
 ```typescript
 type PositionTokenAccounts = {
-  pool: PublicKey; // Pool address
-  nftMint: PublicKey; // Position NFT mint
-  owner: PublicKey; // NFT owner
-  signer: PublicKey; // Owner or an approved delegate; fee payer
-  tokenXMint: PublicKey; // Pool token X mint
-  tokenYMint: PublicKey; // Pool token Y mint
-  userTokenX?: PublicKey; // Token X source of a deposit or destination of a withdrawal. Default: the signer's associated token account for a deposit, the owner's for a withdrawal
-  userTokenY?: PublicKey; // Token Y source of a deposit or destination of a withdrawal. Default: as for userTokenX
-  tokenXProgram?: PublicKey; // Default from the pool's token flag
-  tokenYProgram?: PublicKey; // Default from the pool's token flag
-  nftAccount?: PublicKey; // Default findNftAccount(nftMint, owner)
-  tickArrayBitmapExtension?: PublicKey | null; // Default: the pool's extension when it has one and a range's tick array lies outside the inline bitmap
+  pool: Address; // Pool address
+  nftMint: Address; // Position NFT mint
+  owner: Address; // NFT owner
+  signer: TransactionSigner; // Owner or an approved delegate
+  tokenXMint: Address; // Pool token X mint
+  tokenYMint: Address; // Pool token Y mint
+  userTokenX?: Address; // Token X source of a deposit or destination of a withdrawal. Default: the signer's associated token account for a deposit, the owner's for a withdrawal
+  userTokenY?: Address; // Token Y source of a deposit or destination of a withdrawal. Default: as for userTokenX
+  tokenXProgram?: Address; // Default from the pool's token flag
+  tokenYProgram?: Address; // Default from the pool's token flag
+  nftAccount?: Address; // Default findNftAccount(nftMint, owner)
+  tickArrayBitmapExtension?: Address | null; // Default: the pool's extension when it has one and a range's tick array lies outside the inline bitmap
   tickRanges: TickRange[]; // Ranges of the slots the instruction touches
   transferHookX?: AccountMeta[]; // Default: resolved from the mint
   transferHookY?: AccountMeta[]; // Default: resolved from the mint
@@ -1077,19 +1230,22 @@ The examples in this section use these values:
 ```typescript
 const accounts = {
   pool,
-  nftMint, // nft.publicKey from openPosition
-  owner: owner.publicKey,
-  signer: owner.publicKey,
+  nftMint, // nft.address from openPosition
+  owner: owner.address,
+  signer: owner,
   tokenXMint: poolState.tokenXMint,
   tokenYMint: poolState.tokenYMint,
 };
 const { positionArray, positions } =
-  await client.state.fetchPositionArrayWithPositions(derivePosition(nftMint), {
-    withReward: isSupportExtension(
-      poolState.extensions,
-      PoolExtension.LiquidityMining,
-    ),
-  });
+  await client.state.fetchPositionArrayWithPositions(
+    await derivePosition(nftMint),
+    {
+      withReward: isSupportExtension(
+        poolState.extensions,
+        PoolExtension.LiquidityMining,
+      ),
+    },
+  );
 ```
 
 ### openPosition
@@ -1100,9 +1256,9 @@ Mints a position NFT and creates its position array with the given ranges.
 
 ```typescript
 openPosition(params: OpenPositionParams): Promise<{
-  tx: Transaction;
-  position: PublicKey;
-  nftAccount: PublicKey;
+  instructions: Instruction[];
+  position: Address;
+  nftAccount: Address;
 }>
 ```
 
@@ -1110,19 +1266,19 @@ openPosition(params: OpenPositionParams): Promise<{
 
 ```typescript
 type OpenPositionParams = {
-  pool: PublicKey; // Pool address
-  owner: PublicKey; // Receives the NFT
-  payer: PublicKey; // Pays rent and the transaction fee
-  nftMint: PublicKey; // Fresh keypair's public key
+  pool: Address; // Pool address
+  owner: Address; // Receives the NFT
+  payer: TransactionSigner; // Pays rent
+  nftMint: TransactionSigner; // Fresh keypair
   tickRanges: TickRange[]; // 1..=POSITION_MAX_RANGE ranges on usable ticks; slot i is tickRanges[i]
-  nftAccount?: PublicKey; // Default findNftAccount(nftMint, owner)
+  nftAccount?: Address; // Default findNftAccount(nftMint, owner)
 };
 ```
 
 **Returns**
 
-`{ tx, position, nftAccount }`, where `position` is `derivePosition(nftMint)`.
-Signers: `payer` and the `nftMint` keypair.
+`{ instructions, position, nftAccount }`, where `position` is
+`derivePosition(nftMint.address)`. Signers: `payer` and the `nftMint` keypair.
 
 **Example**
 
@@ -1136,15 +1292,15 @@ const tickRanges = [
     tickUpperId: aligned + 10 * tickSpacing,
   },
 ];
-const nft = Keypair.generate();
-const { tx, position } = await client.position.openPosition({
+const nft = await generateKeyPairSigner();
+const { instructions, position } = await client.position.openPosition({
   pool,
-  owner: owner.publicKey,
-  payer: owner.publicKey,
-  nftMint: nft.publicKey,
+  owner: owner.address,
+  payer: owner,
+  nftMint: nft,
   tickRanges,
 });
-await sendAndConfirmTransaction(connection, tx, [owner, nft]);
+await send(instructions, owner);
 ```
 
 **Notes**
@@ -1166,7 +1322,7 @@ Deposits explicit liquidity into selected slots.
 **Function**
 
 ```typescript
-addLiquidity(params: AddLiquidityParams): Promise<{ tx: Transaction; position: PublicKey }>
+addLiquidity(params: AddLiquidityParams): Promise<{ instructions: Instruction[]; position: Address }>
 ```
 
 **Parameters**
@@ -1174,24 +1330,24 @@ addLiquidity(params: AddLiquidityParams): Promise<{ tx: Transaction; position: P
 ```typescript
 type AddLiquidityParams = PositionTokenAccounts & {
   parameters: {
-    maxAmountX: BN; // Cap on token X paid, transfer fee included
-    maxAmountY: BN; // Cap on token Y paid, transfer fee included
+    maxAmountX: bigint; // Cap on token X paid, transfer fee included
+    maxAmountY: bigint; // Cap on token Y paid, transfer fee included
     expectedLayoutVersion: number | null; // null skips the check
-    bitmap: BN; // Slots to fund (liquidityBitmap)
-    liquidities: BN[]; // One per slot set in bitmap, ascending slot order
+    bitmap: bigint; // Slots to fund (liquidityBitmap)
+    liquidities: bigint[]; // One per slot set in bitmap, ascending slot order
   };
 };
 ```
 
 **Returns**
 
-`{ tx, position }`. Signer: `signer`.
+`{ instructions, position }`. Signer: `signer`.
 
 **Example**
 
 ```typescript
-const maxAmountX = new BN(1_000_000);
-const maxAmountY = new BN(1_000_000);
+const maxAmountX = 1_000_000n;
+const maxAmountY = 1_000_000n;
 const liquidity = getLiquidityFromAmounts({
   maxTokenX: maxAmountX,
   maxTokenY: maxAmountY,
@@ -1200,7 +1356,7 @@ const liquidity = getLiquidityFromAmounts({
   tickCurrentId: poolState.tickCurrentId,
   currentSqrtPrice: poolState.sqrtPrice,
 });
-const { tx } = await client.position.addLiquidity({
+const { instructions } = await client.position.addLiquidity({
   ...accounts,
   tickRanges,
   parameters: {
@@ -1211,7 +1367,7 @@ const { tx } = await client.position.addLiquidity({
     liquidities: [liquidity],
   },
 });
-await sendAndConfirmTransaction(connection, tx, [owner]);
+await send(instructions, owner);
 ```
 
 **Notes**
@@ -1233,7 +1389,7 @@ Deposits `multiplier * weight` liquidity into each selected slot.
 **Function**
 
 ```typescript
-addLiquidityByWeight(params: AddLiquidityByWeightParams): Promise<{ tx: Transaction; position: PublicKey }>
+addLiquidityByWeight(params: AddLiquidityByWeightParams): Promise<{ instructions: Instruction[]; position: Address }>
 ```
 
 **Parameters**
@@ -1241,12 +1397,12 @@ addLiquidityByWeight(params: AddLiquidityByWeightParams): Promise<{ tx: Transact
 ```typescript
 type AddLiquidityByWeightParams = PositionTokenAccounts & {
   parameters: {
-    maxAmountX: BN; // Cap on token X paid, transfer fee included
-    maxAmountY: BN; // Cap on token Y paid, transfer fee included
+    maxAmountX: bigint; // Cap on token X paid, transfer fee included
+    maxAmountY: bigint; // Cap on token Y paid, transfer fee included
     expectedLayoutVersion: number | null; // null skips the check
-    bitmap: BN; // Slots to fund (liquidityBitmap)
-    multiplier: BN; // Liquidity per weight unit
-    liquidities: Buffer; // One u8 weight (1..=255) per slot set in bitmap, ascending slot order
+    bitmap: bigint; // Slots to fund (liquidityBitmap)
+    multiplier: bigint; // Liquidity per weight unit
+    liquidities: ReadonlyUint8Array; // One u8 weight (1..=255) per slot set in bitmap, ascending slot order
   };
 };
 ```
@@ -1255,7 +1411,7 @@ type AddLiquidityByWeightParams = PositionTokenAccounts & {
 
 **Returns**
 
-`{ tx, position }`. Signer: `signer`.
+`{ instructions, position }`. Signer: `signer`.
 
 **Example**
 
@@ -1269,8 +1425,8 @@ const shape = buildLiquidityShape({
   layout: LiquidityLayout.Horizontal,
 });
 // The position was opened with tickRanges: shape.ranges.
-const amountX = new BN(1_000_000);
-const amountY = new BN(1_000_000);
+const amountX = 1_000_000n;
+const amountY = 1_000_000n;
 const multiplier = multiplierFromAmounts({
   ranges: shape.ranges,
   tickSpacing,
@@ -1282,7 +1438,7 @@ const multiplier = multiplierFromAmounts({
   mintY: null,
   epoch: 0n,
 });
-const { tx } = await client.position.addLiquidityByWeight({
+const { instructions } = await client.position.addLiquidityByWeight({
   ...accounts,
   tickRanges: shape.ranges,
   parameters: encodeAddLiquidityByWeight({
@@ -1292,7 +1448,7 @@ const { tx } = await client.position.addLiquidityByWeight({
     multiplier,
   }),
 });
-await sendAndConfirmTransaction(connection, tx, [owner]);
+await send(instructions, owner);
 ```
 
 **Notes**
@@ -1313,7 +1469,7 @@ side.
 **Function**
 
 ```typescript
-addLiquidityImbalance(params: AddLiquidityImbalanceParams): Promise<{ tx: Transaction; position: PublicKey }>
+addLiquidityImbalance(params: AddLiquidityImbalanceParams): Promise<{ instructions: Instruction[]; position: Address }>
 ```
 
 **Parameters**
@@ -1321,11 +1477,11 @@ addLiquidityImbalance(params: AddLiquidityImbalanceParams): Promise<{ tx: Transa
 ```typescript
 type AddLiquidityImbalanceParams = PositionTokenAccounts & {
   parameters: {
-    maxAmountX: BN | null; // Cap on token X, transfer fee included; null deposits no X
-    maxAmountY: BN | null; // Cap on token Y, transfer fee included; null deposits no Y
+    maxAmountX: bigint | null; // Cap on token X, transfer fee included; null deposits no X
+    maxAmountY: bigint | null; // Cap on token Y, transfer fee included; null deposits no Y
     slippage: {
-      sqrtPriceSlippage: { minSqrtPrice: BN; maxSqrtPrice: BN } | null; // Band the pool price must be in
-      minLiquidity: BN | null; // Least liquidity the deposit must add
+      sqrtPriceSlippage: { minSqrtPrice: bigint; maxSqrtPrice: bigint } | null; // Band the pool price must be in
+      minLiquidity: bigint | null; // Least liquidity the deposit must add
     };
     expectedLayoutVersion: number | null; // null skips the check
     index: number; // Slot receiving the deposit
@@ -1337,17 +1493,17 @@ type AddLiquidityImbalanceParams = PositionTokenAccounts & {
 
 **Returns**
 
-`{ tx, position }`. Signer: `signer`.
+`{ instructions, position }`. Signer: `signer`.
 
 **Example**
 
 ```typescript
-const { tx } = await client.position.addLiquidityImbalance({
+const { instructions } = await client.position.addLiquidityImbalance({
   ...accounts,
   tickRanges: [tickRanges[0]],
   parameters: {
-    maxAmountX: new BN(1_000_000),
-    maxAmountY: new BN(1_000_000),
+    maxAmountX: 1_000_000n,
+    maxAmountY: 1_000_000n,
     slippage: {
       sqrtPriceSlippage: {
         minSqrtPrice: getSqrtPriceFromTickId(tickCurrentId - 100),
@@ -1359,7 +1515,7 @@ const { tx } = await client.position.addLiquidityImbalance({
     index: 0,
   },
 });
-await sendAndConfirmTransaction(connection, tx, [owner]);
+await send(instructions, owner);
 ```
 
 **Notes**
@@ -1384,7 +1540,7 @@ Withdraws explicit liquidity from selected slots.
 **Function**
 
 ```typescript
-removeLiquidity(params: RemoveLiquidityParams): Promise<{ tx: Transaction; position: PublicKey }>
+removeLiquidity(params: RemoveLiquidityParams): Promise<{ instructions: Instruction[]; position: Address }>
 ```
 
 **Parameters**
@@ -1392,37 +1548,37 @@ removeLiquidity(params: RemoveLiquidityParams): Promise<{ tx: Transaction; posit
 ```typescript
 type RemoveLiquidityParams = PositionTokenAccounts & {
   parameters: {
-    minAmountX: BN; // Minimum token X received after transfer fees
-    minAmountY: BN; // Minimum token Y received after transfer fees
+    minAmountX: bigint; // Minimum token X received after transfer fees
+    minAmountY: bigint; // Minimum token Y received after transfer fees
     expectedLayoutVersion: number | null; // null skips the check
-    bitmap: BN; // Slots to withdraw from (liquidityBitmap)
-    liquidities: BN[]; // One per slot set in bitmap, ascending slot order
+    bitmap: bigint; // Slots to withdraw from (liquidityBitmap)
+    liquidities: bigint[]; // One per slot set in bitmap, ascending slot order
   };
 };
 ```
 
 **Returns**
 
-`{ tx, position }`. Signer: `signer`.
+`{ instructions, position }`. Signer: `signer`.
 
 **Example**
 
 ```typescript
 const slot = positions[0];
-const { tx } = await client.position.removeLiquidity({
+const { instructions } = await client.position.removeLiquidity({
   ...accounts,
   tickRanges: [
     { tickLowerId: slot.tickLowerId, tickUpperId: slot.tickUpperId },
   ],
   parameters: {
-    minAmountX: new BN(0),
-    minAmountY: new BN(0),
+    minAmountX: 0n,
+    minAmountY: 0n,
     expectedLayoutVersion: positionArray.layoutVersion,
     bitmap: liquidityBitmap([0]),
     liquidities: [slot.unlockedLiquidity],
   },
 });
-await sendAndConfirmTransaction(connection, tx, [owner]);
+await send(instructions, owner);
 ```
 
 **Notes**
@@ -1444,7 +1600,7 @@ Withdraws a share of the unlocked liquidity of selected slots.
 **Function**
 
 ```typescript
-removeLiquidityByBps(params: RemoveLiquidityByBpsParams): Promise<{ tx: Transaction; position: PublicKey }>
+removeLiquidityByBps(params: RemoveLiquidityByBpsParams): Promise<{ instructions: Instruction[]; position: Address }>
 ```
 
 **Parameters**
@@ -1452,34 +1608,34 @@ removeLiquidityByBps(params: RemoveLiquidityByBpsParams): Promise<{ tx: Transact
 ```typescript
 type RemoveLiquidityByBpsParams = PositionTokenAccounts & {
   parameters: {
-    minAmountX: BN; // Minimum token X received after transfer fees
-    minAmountY: BN; // Minimum token Y received after transfer fees
+    minAmountX: bigint; // Minimum token X received after transfer fees
+    minAmountY: bigint; // Minimum token Y received after transfer fees
     expectedLayoutVersion: number | null; // null skips the check
     bps: number; // Share of each selected slot's unlocked liquidity, 1..=10000
-    bitmap: BN | null; // Slots to withdraw from; null selects every slot
+    bitmap: bigint | null; // Slots to withdraw from; null selects every slot
   };
 };
 ```
 
 **Returns**
 
-`{ tx, position }`. Signer: `signer`.
+`{ instructions, position }`. Signer: `signer`.
 
 **Example**
 
 ```typescript
-const { tx } = await client.position.removeLiquidityByBps({
+const { instructions } = await client.position.removeLiquidityByBps({
   ...accounts,
   tickRanges, // every slot's range
   parameters: {
-    minAmountX: new BN(0),
-    minAmountY: new BN(0),
+    minAmountX: 0n,
+    minAmountY: 0n,
     expectedLayoutVersion: positionArray.layoutVersion,
     bps: 5_000,
     bitmap: null,
   },
 });
-await sendAndConfirmTransaction(connection, tx, [owner]);
+await send(instructions, owner);
 ```
 
 **Notes**
@@ -1500,7 +1656,7 @@ Refreshes the selected slots and transfers the position's pending fees.
 **Function**
 
 ```typescript
-claimFee(params: ClaimFeeParams): Promise<{ tx: Transaction }>
+claimFee(params: ClaimFeeParams): Promise<{ instructions: Instruction[] }>
 ```
 
 **Parameters**
@@ -1510,9 +1666,9 @@ type ClaimFeeParams = Omit<
   PositionTokenAccounts,
   "tickArrayBitmapExtension"
 > & {
-  bitmap: BN; // Slots to refresh before claiming (liquidityBitmap)
-  minAmountX?: BN; // Minimum token X received after transfer fees; default 0
-  minAmountY?: BN; // Minimum token Y received after transfer fees; default 0
+  bitmap: bigint; // Slots to refresh before claiming (liquidityBitmap)
+  minAmountX?: bigint; // Minimum token X received after transfer fees; default 0
+  minAmountY?: bigint; // Minimum token Y received after transfer fees; default 0
 };
 ```
 
@@ -1521,18 +1677,18 @@ skips the others.
 
 **Returns**
 
-`{ tx }` holding the refresh and the claim. Signer: `signer`.
+`{ instructions }` holding the refresh and the claim. Signer: `signer`.
 
 **Example**
 
 ```typescript
 const claimable = await client.position.getClaimableFees({ pool, nftMint });
-const { tx } = await client.position.claimFee({
+const { instructions } = await client.position.claimFee({
   ...accounts,
   bitmap: claimable.bitmap,
   tickRanges: claimable.tickRanges,
 });
-await sendAndConfirmTransaction(connection, tx, [owner]);
+await send(instructions, owner);
 ```
 
 **Notes**
@@ -1559,9 +1715,9 @@ getClaimableFees(params: ClaimableFeesParams): Promise<ClaimableFees>
 
 ```typescript
 type ClaimableFeesParams = {
-  pool: PublicKey; // Pool address
-  nftMint: PublicKey; // Position NFT mint
-  bitmap?: BN; // Slots to refresh before claiming; default every slot
+  pool: Address; // Pool address
+  nftMint: Address; // Position NFT mint
+  bitmap?: bigint; // Slots to refresh before claiming; default every slot
 };
 ```
 
@@ -1570,19 +1726,19 @@ type ClaimableFeesParams = {
 ```typescript
 type ClaimableFees = {
   layoutVersion: number; // Position layout version read
-  bitmap: BN; // Slots the refresh touches; pass to claimFee
+  bitmap: bigint; // Slots the refresh touches; pass to claimFee
   tickRanges: TickRange[]; // Ranges of the selected slots holding liquidity; pass to claimFee
   slots: ClaimableFeeSlot[]; // Every slot of the position
-  feeX: BN; // Total token X claimFee transfers, before transfer fees
-  feeY: BN; // Total token Y claimFee transfers, before transfer fees
+  feeX: bigint; // Total token X claimFee transfers, before transfer fees
+  feeY: bigint; // Total token Y claimFee transfers, before transfer fees
 };
 
 type ClaimableFeeSlot = {
   index: number;
   tickLowerId: number;
   tickUpperId: number;
-  feeX: BN;
-  feeY: BN;
+  feeX: bigint;
+  feeY: bigint;
 };
 ```
 
@@ -1612,10 +1768,10 @@ transaction.
 
 ```typescript
 compoundFees(params: CompoundFeesParams): Promise<{
-  tx: Transaction;
-  position: PublicKey;
+  instructions: Instruction[];
+  position: Address;
   claimable: ClaimableFees;
-  parameters: AddLiquidityImbalanceParameters;
+  parameters: NullableOptions<AddLiquidityImbalanceParameters>;
 }>
 ```
 
@@ -1623,31 +1779,31 @@ compoundFees(params: CompoundFeesParams): Promise<{
 
 ```typescript
 type CompoundFeesParams = Omit<PositionTokenAccounts, "tickRanges"> & {
-  bitmap?: BN; // Slots to refresh before claiming; default every slot
+  bitmap?: bigint; // Slots to refresh before claiming; default every slot
   index: number; // Slot receiving the deposit
-  maxAmountX?: BN | null; // Deposit cap, transfer fee included; default: the claimed X after its transfer fee, or null when none
-  maxAmountY?: BN | null; // Deposit cap, transfer fee included; default: the claimed Y after its transfer fee, or null when none
-  slippage?: AddLiquidityImbalanceSlippage; // Default: no price band, no minimum liquidity
+  maxAmountX?: bigint | null; // Deposit cap, transfer fee included; default: the claimed X after its transfer fee, or null when none
+  maxAmountY?: bigint | null; // Deposit cap, transfer fee included; default: the claimed Y after its transfer fee, or null when none
+  slippage?: NullableOptions<AddLiquidityImbalanceSlippage>; // Default: no price band, no minimum liquidity
   expectedLayoutVersion?: number | null; // Default: the layout version read; null skips the check
-  minAmountX?: BN; // Minimum token X the claim delivers after transfer fees; default 0
-  minAmountY?: BN; // Minimum token Y the claim delivers after transfer fees; default 0
+  minAmountX?: bigint; // Minimum token X the claim delivers after transfer fees; default 0
+  minAmountY?: bigint; // Minimum token Y the claim delivers after transfer fees; default 0
 };
 ```
 
 **Returns**
 
-`{ tx, position, claimable, parameters }`: `claimable` is the
+`{ instructions, position, claimable, parameters }`: `claimable` is the
 `getClaimableFees` result the caps come from, and `parameters` the
 `addLiquidityImbalance` input of the deposit. Signer: `signer`.
 
 **Example**
 
 ```typescript
-const { tx, parameters } = await client.position.compoundFees({
+const { instructions, parameters } = await client.position.compoundFees({
   ...accounts,
   index: 0,
 });
-await sendAndConfirmTransaction(connection, tx, [owner]);
+await send(instructions, owner);
 ```
 
 **Notes**
@@ -1676,40 +1832,40 @@ Appends slots to a position.
 **Function**
 
 ```typescript
-expandPosition(params: ExpandPositionParams): Promise<{ tx: Transaction; position: PublicKey }>
+expandPosition(params: ExpandPositionParams): Promise<{ instructions: Instruction[]; position: Address }>
 ```
 
 **Parameters**
 
 ```typescript
 type ExpandPositionParams = {
-  pool: PublicKey; // Pool address
-  signer: PublicKey; // Owner or a delegate with UpdatePositionRange
-  payer: PublicKey; // Pays the extra rent and the transaction fee
-  nftMint: PublicKey; // Position NFT mint
-  owner: PublicKey; // NFT owner
+  pool: Address; // Pool address
+  signer: TransactionSigner; // Owner or a delegate with UpdatePositionRange
+  payer: TransactionSigner; // Pays the extra rent
+  nftMint: Address; // Position NFT mint
+  owner: Address; // NFT owner
   tickRanges: TickRange[]; // Ranges to append, on usable ticks
-  nftAccount?: PublicKey; // Default findNftAccount(nftMint, owner)
+  nftAccount?: Address; // Default findNftAccount(nftMint, owner)
 };
 ```
 
 **Returns**
 
-`{ tx, position }`. Signers: `signer` and `payer`.
+`{ instructions, position }`. Signers: `signer` and `payer`.
 
 **Example**
 
 ```typescript
 const upper = Math.max(...positions.map((slot) => slot.tickUpperId));
-const { tx } = await client.position.expandPosition({
+const { instructions } = await client.position.expandPosition({
   pool,
-  signer: owner.publicKey,
-  payer: owner.publicKey,
+  signer: owner,
+  payer: owner,
   nftMint,
-  owner: owner.publicKey,
+  owner: owner.address,
   tickRanges: [{ tickLowerId: upper, tickUpperId: upper + 10 * tickSpacing }],
 });
-await sendAndConfirmTransaction(connection, tx, [owner]);
+await send(instructions, owner);
 ```
 
 **Notes**
@@ -1728,41 +1884,41 @@ Deletes empty slots from a position.
 **Function**
 
 ```typescript
-removePosition(params: RemovePositionRangesParams): Promise<{ tx: Transaction; position: PublicKey }>
+removePosition(params: RemovePositionRangesParams): Promise<{ instructions: Instruction[]; position: Address }>
 ```
 
 **Parameters**
 
 ```typescript
 type RemovePositionRangesParams = {
-  pool: PublicKey; // Pool address
-  signer: PublicKey; // Owner or a delegate with UpdatePositionRange; fee payer
-  nftMint: PublicKey; // Position NFT mint
-  owner: PublicKey; // NFT owner
-  rentReceiver: PublicKey; // Receives the freed rent; the owner when a delegate signs
+  pool: Address; // Pool address
+  signer: TransactionSigner; // Owner or a delegate with UpdatePositionRange
+  nftMint: Address; // Position NFT mint
+  owner: Address; // NFT owner
+  rentReceiver: Address; // Receives the freed rent; the owner when a delegate signs
   tickRanges: TickRange[]; // Exactly the ranges of the slots in parameters.bitmap
   parameters: {
     expectedLayoutVersion: number | null; // null skips the check
-    bitmap: BN; // Slots to delete (liquidityBitmap)
+    bitmap: bigint; // Slots to delete (liquidityBitmap)
   };
-  nftAccount?: PublicKey; // Default findNftAccount(nftMint, owner)
+  nftAccount?: Address; // Default findNftAccount(nftMint, owner)
 };
 ```
 
 **Returns**
 
-`{ tx, position }`. Signer: `signer`.
+`{ instructions, position }`. Signer: `signer`.
 
 **Example**
 
 ```typescript
 const index = positions.length - 1;
-const { tx } = await client.position.removePosition({
+const { instructions } = await client.position.removePosition({
   pool,
-  signer: owner.publicKey,
+  signer: owner,
   nftMint,
-  owner: owner.publicKey,
-  rentReceiver: owner.publicKey,
+  owner: owner.address,
+  rentReceiver: owner.address,
   tickRanges: [
     {
       tickLowerId: positions[index].tickLowerId,
@@ -1774,7 +1930,7 @@ const { tx } = await client.position.removePosition({
     bitmap: liquidityBitmap([index]),
   },
 });
-await sendAndConfirmTransaction(connection, tx, [owner]);
+await send(instructions, owner);
 ```
 
 **Notes**
@@ -1795,37 +1951,37 @@ Closes an empty position and burns its NFT.
 **Function**
 
 ```typescript
-closePosition(params: ClosePositionParams): Promise<{ tx: Transaction; position: PublicKey }>
+closePosition(params: ClosePositionParams): Promise<{ instructions: Instruction[]; position: Address }>
 ```
 
 **Parameters**
 
 ```typescript
 type ClosePositionParams = {
-  pool: PublicKey; // Pool address
-  owner: PublicKey; // NFT owner; signer and fee payer
-  nftMint: PublicKey; // Position NFT mint
-  rentReceiver: PublicKey; // Receives the freed rent
+  pool: Address; // Pool address
+  owner: TransactionSigner; // NFT owner; signer
+  nftMint: Address; // Position NFT mint
+  rentReceiver: Address; // Receives the freed rent
   tickRanges: TickRange[]; // Every range of the position
-  nftAccount?: PublicKey; // Default findNftAccount(nftMint, owner)
+  nftAccount?: Address; // Default findNftAccount(nftMint, owner)
 };
 ```
 
 **Returns**
 
-`{ tx, position }`. Signer: `owner`.
+`{ instructions, position }`. Signer: `owner`.
 
 **Example**
 
 ```typescript
-const { tx } = await client.position.closePosition({
+const { instructions } = await client.position.closePosition({
   pool,
-  owner: owner.publicKey,
+  owner,
   nftMint,
-  rentReceiver: owner.publicKey,
+  rentReceiver: owner.address,
   tickRanges, // every slot's range
 });
-await sendAndConfirmTransaction(connection, tx, [owner]);
+await send(instructions, owner);
 ```
 
 **Notes**
@@ -1843,25 +1999,25 @@ liquidity keeps earning fees and rewards.
 **Function**
 
 ```typescript
-lockPermanentPosition(params: LockPermanentPositionParams): Promise<{ tx: Transaction }>
+lockPermanentPosition(params: LockPermanentPositionParams): Promise<{ instructions: Instruction[] }>
 ```
 
 **Parameters**
 
 ```typescript
 type LockPermanentPositionParams = {
-  pool: PublicKey; // Pool address
-  nftMint: PublicKey; // Position NFT mint
-  owner: PublicKey; // NFT owner; signer and fee payer
+  pool: Address; // Pool address
+  nftMint: Address; // Position NFT mint
+  owner: TransactionSigner; // NFT owner; signer
   bps: number; // Share of the unlocked liquidity to lock, 1..=10000
   expectedLayoutVersion?: number; // Default: no check
-  nftAccount?: PublicKey; // Default findNftAccount(nftMint, owner)
+  nftAccount?: Address; // Default findNftAccount(nftMint, owner)
 };
 ```
 
 **Returns**
 
-`{ tx }`. Signer: `owner`.
+`{ instructions }`. Signer: `owner`.
 
 **Notes**
 
@@ -1878,51 +2034,51 @@ cliff-plus-periods schedule.
 **Function**
 
 ```typescript
-lockVestingPosition(params: LockVestingPositionParams): Promise<{ tx: Transaction }>
+lockVestingPosition(params: LockVestingPositionParams): Promise<{ instructions: Instruction[] }>
 ```
 
 **Parameters**
 
 ```typescript
 type LockVestingPositionParams = {
-  pool: PublicKey; // Pool address
-  nftMint: PublicKey; // Position NFT mint
-  owner: PublicKey; // NFT owner; signer and fee payer
+  pool: Address; // Pool address
+  nftMint: Address; // Position NFT mint
+  owner: TransactionSigner; // NFT owner; signer
   parameters: {
-    cliffPoint: BN | null; // Slot or timestamp, per the pool's activation type; null means now
+    cliffPoint: bigint | null; // Slot or timestamp, per the pool's activation type; null means now
     cliffUnlockBps: number; // Share released at the cliff
     bpsPerPeriod: number; // Share released each period after the cliff
-    periodFrequency: BN; // Period length in slots or seconds
+    periodFrequency: bigint; // Period length in slots or seconds
     numberOfPeriod: number; // Number of periods
     bps: number; // Share of the unlocked liquidity to vest, 1..=10000
     expectedLayoutVersion: number | null; // null skips the check
   };
-  nftAccount?: PublicKey; // Default findNftAccount(nftMint, owner)
+  nftAccount?: Address; // Default findNftAccount(nftMint, owner)
 };
 ```
 
 **Returns**
 
-`{ tx }`. Signer: `owner`.
+`{ instructions }`. Signer: `owner`.
 
 **Example**
 
 ```typescript
-const { tx } = await client.position.lockVestingPosition({
+const { instructions } = await client.position.lockVestingPosition({
   pool,
   nftMint,
-  owner: owner.publicKey,
+  owner,
   parameters: {
     cliffPoint: null,
     cliffUnlockBps: 5_000,
     bpsPerPeriod: 1_000,
-    periodFrequency: new BN(86_400),
+    periodFrequency: 86_400n,
     numberOfPeriod: 5,
     bps: 2_500,
     expectedLayoutVersion: positionArray.layoutVersion,
   },
 });
-await sendAndConfirmTransaction(connection, tx, [owner]);
+await send(instructions, owner);
 ```
 
 **Notes**
@@ -1947,45 +2103,45 @@ transferring anything.
 **Function**
 
 ```typescript
-refreshFeesAndRewards(params: RefreshFeesAndRewardsParams): Promise<{ tx: Transaction }>
+refreshFeesAndRewards(params: RefreshFeesAndRewardsParams): Promise<{ instructions: Instruction[] }>
 ```
 
 **Parameters**
 
 ```typescript
 type RefreshFeesAndRewardsParams = {
-  pool: PublicKey; // Pool address
-  nftMint: PublicKey; // Position NFT mint
-  owner: PublicKey; // NFT owner
-  signer: PublicKey; // Owner or any approved delegate; fee payer
-  bitmap: BN; // Slots to refresh (liquidityBitmap)
+  pool: Address; // Pool address
+  nftMint: Address; // Position NFT mint
+  owner: Address; // NFT owner
+  signer: TransactionSigner; // Owner or any approved delegate
+  bitmap: bigint; // Slots to refresh (liquidityBitmap)
   tickRanges: TickRange[]; // Ranges of every selected slot that holds liquidity
-  nftAccount?: PublicKey; // Default findNftAccount(nftMint, owner)
+  nftAccount?: Address; // Default findNftAccount(nftMint, owner)
 };
 ```
 
 **Returns**
 
-`{ tx }`. Signer: `signer`.
+`{ instructions }`. Signer: `signer`.
 
 **Example**
 
 ```typescript
 const funded = positions
   .map((slot, index) => ({ slot, index }))
-  .filter(({ slot }) => !positionTotalLiquidity(slot).isZero());
-const { tx } = await client.position.refreshFeesAndRewards({
+  .filter(({ slot }) => positionTotalLiquidity(slot) !== 0n);
+const { instructions } = await client.position.refreshFeesAndRewards({
   pool,
   nftMint,
-  owner: owner.publicKey,
-  signer: owner.publicKey,
+  owner: owner.address,
+  signer: owner,
   bitmap: liquidityBitmap(funded.map(({ index }) => index)),
   tickRanges: funded.map(({ slot }) => ({
     tickLowerId: slot.tickLowerId,
     tickUpperId: slot.tickUpperId,
   })),
 });
-await sendAndConfirmTransaction(connection, tx, [owner]);
+await send(instructions, owner);
 ```
 
 **Notes**
@@ -2002,36 +2158,38 @@ Sets the permissions of the position's approved delegate.
 **Function**
 
 ```typescript
-updatePositionDelegatePermission(params): Promise<{ tx: Transaction }>
+updatePositionDelegatePermission(params): Promise<{ instructions: Instruction[] }>
 ```
 
 **Parameters**
 
 ```typescript
 params: {
-  nftMint: PublicKey; // Position NFT mint
-  owner: PublicKey; // NFT owner; signer and fee payer
+  nftMint: Address; // Position NFT mint
+  owner: TransactionSigner; // NFT owner; signer
   permission: number; // positionDelegatePermissionMask(...)
-  nftAccount?: PublicKey; // Default findNftAccount(nftMint, owner)
+  nftAccount?: Address; // Default findNftAccount(nftMint, owner)
 }
 ```
 
 **Returns**
 
-`{ tx }`. Signer: `owner`.
+`{ instructions }`. Signer: `owner`.
 
 **Example**
 
 ```typescript
-const { tx } = await client.position.updatePositionDelegatePermission({
-  nftMint,
-  owner: owner.publicKey,
-  permission: positionDelegatePermissionMask([
-    PositionDelegatePermission.ClaimFee,
-    PositionDelegatePermission.ClaimReward,
-  ]),
-});
-await sendAndConfirmTransaction(connection, tx, [owner]);
+const { instructions } = await client.position.updatePositionDelegatePermission(
+  {
+    nftMint,
+    owner,
+    permission: positionDelegatePermissionMask([
+      PositionDelegatePermission.ClaimFee,
+      PositionDelegatePermission.ClaimReward,
+    ]),
+  },
+);
+await send(instructions, owner);
 ```
 
 **Notes**
@@ -2071,9 +2229,9 @@ Mints a limit-order NFT and places the order.
 
 ```typescript
 openLimitOrder(params): Promise<{
-  tx: Transaction;
-  limitOrder: PublicKey;
-  nftAccount: PublicKey;
+  instructions: Instruction[];
+  limitOrder: Address;
+  nftAccount: Address;
 }>
 ```
 
@@ -2081,35 +2239,35 @@ openLimitOrder(params): Promise<{
 
 ```typescript
 params: {
-  pool: PublicKey; // Pool address
-  nftMint: PublicKey; // Fresh keypair's public key
-  owner: PublicKey; // Receives the NFT and pays the order amount
-  payer: PublicKey; // Pays rent and the transaction fee
-  tokenMint: PublicKey; // Token X mint for an ask, token Y mint for a bid
+  pool: Address; // Pool address
+  nftMint: TransactionSigner; // Fresh keypair
+  owner: TransactionSigner; // Receives the NFT and pays the order amount
+  payer: TransactionSigner; // Pays rent
+  tokenMint: Address; // Token X mint for an ask, token Y mint for a bid
   parameters: {
     isAskSide: boolean; // true sells X above the price, false buys X below it
-    maxAmount: BN; // Cap on the total deposit, transfer fee included
+    maxAmount: bigint; // Cap on the total deposit, transfer fee included
     relativeTick: {
       spacingAlignedMinTickId: number; // Lowest aligned current tick accepted
       spacingAlignedMaxTickId: number; // Highest aligned current tick accepted
     } | null; // null: ticks[].id are absolute tick ids
-    ticks: { id: number; amount: BN }[]; // 1..=25 entries, strictly ascending ids, non-zero amounts
+    ticks: { id: number; amount: bigint }[]; // 1..=25 entries, strictly ascending ids, non-zero amounts
   };
-  userToken?: PublicKey; // Pays the order amount. Default: owner's associated token account
-  tickArrays?: PublicKey[]; // Default: the arrays the order's ticks can land in; an explicit list is ascending by index
-  tokenProgram?: PublicKey; // Default from the pool's token flag for that side
-  tickArrayBitmapExtension?: PublicKey | null; // Default: the pool's extension when it has one and a tick array lies outside the inline bitmap
-  referral?: PublicKey | null; // Wallet recorded on the order; shares the limit-order fee on cancel
-  nftAccount?: PublicKey; // Default findNftAccount(nftMint, owner)
+  userToken?: Address; // Pays the order amount. Default: owner's associated token account
+  tickArrays?: Address[]; // Default: the arrays the order's ticks can land in; an explicit list is ascending by index
+  tokenProgram?: Address; // Default from the pool's token flag for that side
+  tickArrayBitmapExtension?: Address | null; // Default: the pool's extension when it has one and a tick array lies outside the inline bitmap
+  referral?: Address | null; // Wallet recorded on the order; shares the limit-order fee on cancel
+  nftAccount?: Address; // Default findNftAccount(nftMint, owner)
   transferHook?: AccountMeta[]; // Hook metas for the deposited token; default: resolved from the mint
 }
 ```
 
 **Returns**
 
-`{ tx, limitOrder, nftAccount }`, where `limitOrder` is
-`deriveLimitOrder(nftMint)`. Signers: `payer`, `owner`, and the `nftMint`
-keypair.
+`{ instructions, limitOrder, nftAccount }`, where `limitOrder` is
+`deriveLimitOrder(nftMint.address)`. Signers: `payer`, `owner`, and the
+`nftMint` keypair.
 
 **Example**
 
@@ -2127,15 +2285,15 @@ const shape = buildLiquidityShape({
 const bid = limitOrderTicksFromShape({
   shape,
   side: "bid",
-  totalAmount: new BN(1_000_000),
+  totalAmount: 1_000_000n,
   relative: true,
 });
-const nftMint = Keypair.generate();
-const { tx, limitOrder } = await client.limitOrder.openLimitOrder({
+const nftMint = await generateKeyPairSigner();
+const { instructions, limitOrder } = await client.limitOrder.openLimitOrder({
   pool,
-  nftMint: nftMint.publicKey,
-  owner: owner.publicKey,
-  payer: owner.publicKey,
+  nftMint,
+  owner,
+  payer: owner,
   tokenMint: poolState.tokenYMint,
   parameters: {
     isAskSide: false,
@@ -2148,7 +2306,7 @@ const { tx, limitOrder } = await client.limitOrder.openLimitOrder({
     ticks: bid.ticks,
   },
 });
-await sendAndConfirmTransaction(connection, tx, [owner, nftMint]);
+await send(instructions, owner);
 ```
 
 **Notes**
@@ -2171,30 +2329,30 @@ Cancels the order at the given ticks and withdraws what they hold.
 **Function**
 
 ```typescript
-cancelLimitOrder(params): Promise<{ tx: Transaction }>
+cancelLimitOrder(params): Promise<{ instructions: Instruction[] }>
 ```
 
 **Parameters**
 
 ```typescript
 params: {
-  pool: PublicKey; // Pool address
-  nftMint: PublicKey; // Limit-order NFT mint
-  owner: PublicKey; // NFT owner
-  signer: PublicKey; // Owner or a delegate with CancelLimitOrder; fee payer
-  tokenXMint: PublicKey; // Pool token X mint
-  tokenYMint: PublicKey; // Pool token Y mint
+  pool: Address; // Pool address
+  nftMint: Address; // Limit-order NFT mint
+  owner: Address; // NFT owner
+  signer: TransactionSigner; // Owner or a delegate with CancelLimitOrder
+  tokenXMint: Address; // Pool token X mint
+  tokenYMint: Address; // Pool token Y mint
   tickIds?: number[]; // Strictly ascending; default every tick of the order not yet canceled
-  minAmountX?: BN; // Minimum token X received after transfer fees; default 0
-  minAmountY?: BN; // Minimum token Y received after transfer fees; default 0
-  userTokenX?: PublicKey; // Receives token X. Default: owner's associated token account
-  userTokenY?: PublicKey; // Receives token Y. Default: owner's associated token account
-  tickArrays?: PublicKey[]; // Default: the arrays holding tickIds
-  tokenXProgram?: PublicKey; // Default from the pool's token flag
-  tokenYProgram?: PublicKey; // Default from the pool's token flag
-  tickArrayBitmapExtension?: PublicKey | null; // Default: the pool's extension when it has one and a tick array lies outside the inline bitmap
-  nftAccount?: PublicKey; // Default findNftAccount(nftMint, owner)
-  referralToken?: PublicKey | null; // Token account of the order's referral
+  minAmountX?: bigint; // Minimum token X received after transfer fees; default 0
+  minAmountY?: bigint; // Minimum token Y received after transfer fees; default 0
+  userTokenX?: Address; // Receives token X. Default: owner's associated token account
+  userTokenY?: Address; // Receives token Y. Default: owner's associated token account
+  tickArrays?: Address[]; // Default: the arrays holding tickIds
+  tokenXProgram?: Address; // Default from the pool's token flag
+  tokenYProgram?: Address; // Default from the pool's token flag
+  tickArrayBitmapExtension?: Address | null; // Default: the pool's extension when it has one and a tick array lies outside the inline bitmap
+  nftAccount?: Address; // Default findNftAccount(nftMint, owner)
+  referralToken?: Address | null; // Token account of the order's referral
   transferHookX?: AccountMeta[]; // Default: resolved from the mint
   transferHookY?: AccountMeta[]; // Default: resolved from the mint
   transferHookReferral?: AccountMeta[]; // Default: resolved from the referral account's mint
@@ -2203,20 +2361,20 @@ params: {
 
 **Returns**
 
-`{ tx }`. Signer: `signer`.
+`{ instructions }`. Signer: `signer`.
 
 **Example**
 
 ```typescript
-const { tx } = await client.limitOrder.cancelLimitOrder({
+const { instructions } = await client.limitOrder.cancelLimitOrder({
   pool,
   nftMint,
-  owner: owner.publicKey,
-  signer: owner.publicKey,
+  owner: owner.address,
+  signer: owner,
   tokenXMint: poolState.tokenXMint,
   tokenYMint: poolState.tokenYMint,
 });
-await sendAndConfirmTransaction(connection, tx, [owner]);
+await send(instructions, owner);
 ```
 
 **Notes**
@@ -2237,25 +2395,25 @@ Closes a fully canceled limit order and burns its NFT.
 **Function**
 
 ```typescript
-closeLimitOrder(params): Promise<{ tx: Transaction; limitOrder: PublicKey }>
+closeLimitOrder(params): Promise<{ instructions: Instruction[]; limitOrder: Address }>
 ```
 
 **Parameters**
 
 ```typescript
 params: {
-  pool: PublicKey; // Pool address
-  nftMint: PublicKey; // Limit-order NFT mint
-  owner: PublicKey; // NFT owner; signer and fee payer
-  rentReceiver: PublicKey; // Receives the freed rent
-  nftAccount?: PublicKey; // Default findNftAccount(nftMint, owner)
-  tickArrays?: PublicKey[]; // Default: the arrays of every tick the order was placed on; an explicit list is ascending by index
+  pool: Address; // Pool address
+  nftMint: Address; // Limit-order NFT mint
+  owner: TransactionSigner; // NFT owner; signer
+  rentReceiver: Address; // Receives the freed rent
+  nftAccount?: Address; // Default findNftAccount(nftMint, owner)
+  tickArrays?: Address[]; // Default: the arrays of every tick the order was placed on; an explicit list is ascending by index
 }
 ```
 
 **Returns**
 
-`{ tx, limitOrder }`. Signer: `owner`.
+`{ instructions, limitOrder }`. Signer: `owner`.
 
 **Notes**
 
@@ -2271,35 +2429,36 @@ Sets the permissions of the limit order's approved delegate.
 **Function**
 
 ```typescript
-updateLimitOrderDelegatePermission(params): Promise<{ tx: Transaction }>
+updateLimitOrderDelegatePermission(params): Promise<{ instructions: Instruction[] }>
 ```
 
 **Parameters**
 
 ```typescript
 params: {
-  nftMint: PublicKey; // Limit-order NFT mint
-  owner: PublicKey; // NFT owner; signer and fee payer
+  nftMint: Address; // Limit-order NFT mint
+  owner: TransactionSigner; // NFT owner; signer
   permission: number; // limitOrderDelegatePermissionMask(...)
-  nftAccount?: PublicKey; // Default findNftAccount(nftMint, owner)
+  nftAccount?: Address; // Default findNftAccount(nftMint, owner)
 }
 ```
 
 **Returns**
 
-`{ tx }`. Signer: `owner`.
+`{ instructions }`. Signer: `owner`.
 
 **Example**
 
 ```typescript
-const { tx } = await client.limitOrder.updateLimitOrderDelegatePermission({
-  nftMint,
-  owner: owner.publicKey,
-  permission: limitOrderDelegatePermissionMask([
-    LimitOrderDelegatePermission.CancelLimitOrder,
-  ]),
-});
-await sendAndConfirmTransaction(connection, tx, [owner]);
+const { instructions } =
+  await client.limitOrder.updateLimitOrderDelegatePermission({
+    nftMint,
+    owner,
+    permission: limitOrderDelegatePermissionMask([
+      LimitOrderDelegatePermission.CancelLimitOrder,
+    ]),
+  });
+await send(instructions, owner);
 ```
 
 **Notes**
@@ -2314,8 +2473,8 @@ await sendAndConfirmTransaction(connection, tx, [owner]);
 Rewards need the pool's `PoolExtension.LiquidityMining` extension; without it
 the program fails with `InvalidPoolType`. A pool has `NUM_REWARDS` (2) reward
 slots. The pool creator initializes slot `CREATOR_REWARD_INDEX` (0) and
-assigns its reward authority; operator-managed slots are set up with
-`client.program.methods`. A slot's reward authority funds it with
+assigns its reward authority; operator-managed slots are set up with the
+generated instruction builders. A slot's reward authority funds it with
 `setRewardEmission` and withdraws its ineligible reward.
 
 ### initializeReward
@@ -2325,40 +2484,40 @@ Initializes the creator's reward slot with a mint and an authority.
 **Function**
 
 ```typescript
-initializeReward(params): Promise<{ tx: Transaction; rewardVault: PublicKey }>
+initializeReward(params): Promise<{ instructions: Instruction[]; rewardVault: Address }>
 ```
 
 **Parameters**
 
 ```typescript
 params: {
-  pool: PublicKey; // Pool address
-  rewardMint: PublicKey; // Reward token mint
-  rewardAuthority: PublicKey; // Wallet that funds the slot and withdraws ineligible reward
-  creator: PublicKey; // The pool creator
-  payer: PublicKey; // Pays rent and the transaction fee
-  tokenBadge?: PublicKey | null; // deriveTokenBadge(rewardMint) when the mint needs a badge
-  tokenProgram?: PublicKey; // Default: the mint's owner
+  pool: Address; // Pool address
+  rewardMint: Address; // Reward token mint
+  rewardAuthority: Address; // Wallet that funds the slot and withdraws ineligible reward
+  creator: TransactionSigner; // The pool creator
+  payer: TransactionSigner; // Pays rent
+  tokenBadge?: Address | null; // deriveTokenBadge(rewardMint) when the mint needs a badge
+  tokenProgram?: Address; // Default: the mint's owner
 }
 ```
 
 **Returns**
 
-`{ tx, rewardVault }`, where `rewardVault` is
+`{ instructions, rewardVault }`, where `rewardVault` is
 `deriveRewardVault(pool, CREATOR_REWARD_INDEX)`. Signers: `creator` and
 `payer`.
 
 **Example**
 
 ```typescript
-const { tx, rewardVault } = await client.reward.initializeReward({
+const { instructions, rewardVault } = await client.reward.initializeReward({
   pool,
   rewardMint,
-  rewardAuthority: owner.publicKey,
-  creator: owner.publicKey,
-  payer: owner.publicKey,
+  rewardAuthority: owner.address,
+  creator: owner,
+  payer: owner,
 });
-await sendAndConfirmTransaction(connection, tx, [owner]);
+await send(instructions, owner);
 ```
 
 **Notes**
@@ -2381,22 +2540,22 @@ Replaces the authority of the creator's reward slot.
 **Function**
 
 ```typescript
-updateRewardAuthority(params): Promise<{ tx: Transaction }>
+updateRewardAuthority(params): Promise<{ instructions: Instruction[] }>
 ```
 
 **Parameters**
 
 ```typescript
 params: {
-  pool: PublicKey; // Pool address
-  creator: PublicKey; // The pool creator; signer and fee payer
-  newAuthority: PublicKey; // Replacement reward authority
+  pool: Address; // Pool address
+  creator: TransactionSigner; // The pool creator; signer
+  newAuthority: Address; // Replacement reward authority
 }
 ```
 
 **Returns**
 
-`{ tx }`. Signer: `creator`.
+`{ instructions }`. Signer: `creator`.
 
 **Notes**
 
@@ -2412,59 +2571,59 @@ Funds a reward slot and starts its emission.
 **Function**
 
 ```typescript
-setRewardEmission(params): Promise<{ tx: Transaction; rewardVault: PublicKey }>
+setRewardEmission(params): Promise<{ instructions: Instruction[]; rewardVault: Address }>
 ```
 
 **Parameters**
 
 ```typescript
 params: {
-  pool: PublicKey; // Pool address
-  rewardMint: PublicKey; // The slot's mint
-  funder: PublicKey; // Pays the reward; fee payer
-  authority: PublicKey; // The slot's reward authority
+  pool: Address; // Pool address
+  rewardMint: Address; // The slot's mint
+  funder: TransactionSigner; // Pays the reward
+  authority: TransactionSigner; // The slot's reward authority
   parameters: {
     index: number; // Reward slot
-    openTime: BN | null; // Unix timestamp emission starts; null means when the transaction executes
-    endTime: BN; // Unix timestamp emission ends
-    emissionPerSecond: BN; // Q64.64 reward atoms per second
-    maxAmount: BN; // Cap on the amount taken from funderTokenAccount, transfer fee included
+    openTime: bigint | null; // Unix timestamp emission starts; null means when the transaction executes
+    endTime: bigint; // Unix timestamp emission ends
+    emissionPerSecond: bigint; // Q64.64 reward atoms per second
+    maxAmount: bigint; // Cap on the amount taken from funderTokenAccount, transfer fee included
   };
-  funderTokenAccount?: PublicKey; // Source of the reward. Default: funder's associated token account
-  tokenProgram?: PublicKey; // Default: the mint's owner
+  funderTokenAccount?: Address; // Source of the reward. Default: funder's associated token account
+  tokenProgram?: Address; // Default: the mint's owner
   transferHookReward?: AccountMeta[]; // Default: resolved from the mint
 }
 ```
 
 **Returns**
 
-`{ tx, rewardVault }`. Signers: `funder` and `authority`.
+`{ instructions, rewardVault }`. Signers: `funder` and `authority`.
 
 **Example**
 
 ```typescript
-const clock = await readClock(connection);
-const openTime = clock.timestamp.addn(600);
-const endTime = openTime.add(MIN_REWARD_DURATION);
-const emissionPerSecond = new BN(10).shln(64); // 10 atoms per second
-const { tx } = await client.reward.setRewardEmission({
+const clock = await readClock(rpc);
+const openTime = clock.timestamp + 600n;
+const endTime = openTime + MIN_REWARD_DURATION;
+const emissionPerSecond = 10n << 64n; // 10 atoms per second
+const { instructions } = await client.reward.setRewardEmission({
   pool,
   rewardMint,
-  funder: owner.publicKey,
-  authority: owner.publicKey,
+  funder: owner,
+  authority: owner,
   parameters: {
     index: CREATOR_REWARD_INDEX,
     openTime,
     endTime,
     emissionPerSecond,
     maxAmount: calculateRewardAmount(
-      endTime.sub(openTime),
+      endTime - openTime,
       emissionPerSecond,
       Rounding.Up,
     ),
   },
 });
-await sendAndConfirmTransaction(connection, tx, [owner]);
+await send(instructions, owner);
 ```
 
 **Notes**
@@ -2496,32 +2655,32 @@ one reward slot.
 **Function**
 
 ```typescript
-claimReward(params): Promise<{ tx: Transaction }>
+claimReward(params): Promise<{ instructions: Instruction[] }>
 ```
 
 **Parameters**
 
 ```typescript
 params: {
-  pool: PublicKey; // Pool address
-  nftMint: PublicKey; // Position NFT mint
-  owner: PublicKey; // NFT owner
-  signer: PublicKey; // Owner or a delegate with ClaimReward; fee payer
-  rewardMint: PublicKey; // The reward slot's mint
+  pool: Address; // Pool address
+  nftMint: Address; // Position NFT mint
+  owner: Address; // NFT owner
+  signer: TransactionSigner; // Owner or a delegate with ClaimReward
+  rewardMint: Address; // The reward slot's mint
   rewardIndex: number; // Reward slot
-  minAmount?: BN; // Minimum received after transfer fees; default 0
-  bitmap: BN; // Position slots to refresh before claiming (liquidityBitmap)
+  minAmount?: bigint; // Minimum received after transfer fees; default 0
+  bitmap: bigint; // Position slots to refresh before claiming (liquidityBitmap)
   tickRanges: TickRange[]; // Ranges of every selected slot that holds liquidity
-  userTokenAccount?: PublicKey; // Receives the reward. Default: owner's associated token account
-  tokenProgram?: PublicKey; // Default: the mint's owner
-  nftAccount?: PublicKey; // Default findNftAccount(nftMint, owner)
+  userTokenAccount?: Address; // Receives the reward. Default: owner's associated token account
+  tokenProgram?: Address; // Default: the mint's owner
+  nftAccount?: Address; // Default findNftAccount(nftMint, owner)
   transferHookReward?: AccountMeta[]; // Default: resolved from the mint
 }
 ```
 
 **Returns**
 
-`{ tx }` holding the refresh and the claim. Signer: `signer`.
+`{ instructions }` holding the refresh and the claim. Signer: `signer`.
 
 **Example**
 
@@ -2531,17 +2690,17 @@ const { bitmap, tickRanges } = await client.position.getClaimableFees({
   pool,
   nftMint,
 });
-const { tx } = await client.reward.claimReward({
+const { instructions } = await client.reward.claimReward({
   pool,
   nftMint,
-  owner: owner.publicKey,
-  signer: owner.publicKey,
+  owner: owner.address,
+  signer: owner,
   rewardMint,
   rewardIndex: CREATOR_REWARD_INDEX,
   bitmap,
   tickRanges,
 });
-await sendAndConfirmTransaction(connection, tx, [owner]);
+await send(instructions, owner);
 ```
 
 **Notes**
@@ -2559,27 +2718,27 @@ Withdraws the reward a slot emitted while the pool had no liquidity.
 **Function**
 
 ```typescript
-withdrawIneligibleRewards(params): Promise<{ tx: Transaction }>
+withdrawIneligibleRewards(params): Promise<{ instructions: Instruction[] }>
 ```
 
 **Parameters**
 
 ```typescript
 params: {
-  pool: PublicKey; // Pool address
-  rewardMint: PublicKey; // The slot's mint
-  authority: PublicKey; // The slot's reward authority; signer and fee payer
+  pool: Address; // Pool address
+  rewardMint: Address; // The slot's mint
+  authority: TransactionSigner; // The slot's reward authority; signer
   rewardIndex: number; // Reward slot
-  minAmount?: BN; // Minimum received after transfer fees; default 0
-  receiverTokenAccount?: PublicKey; // Any token account of rewardMint. Default: authority's associated token account
-  tokenProgram?: PublicKey; // Default: the mint's owner
+  minAmount?: bigint; // Minimum received after transfer fees; default 0
+  receiverTokenAccount?: Address; // Any token account of rewardMint. Default: authority's associated token account
+  tokenProgram?: Address; // Default: the mint's owner
   transferHookReward?: AccountMeta[]; // Default: resolved from the mint
 }
 ```
 
 **Returns**
 
-`{ tx }`. Signer: `authority`.
+`{ instructions }`. Signer: `authority`.
 
 **Notes**
 
@@ -2594,14 +2753,14 @@ params: {
 
 ## State Functions
 
-`client.state` fetches and decodes program accounts at the client's
-commitment. Each method except `fetchCircuitBreaker` throws an `Error` when
-the account does not exist or is not owned by the program. The `fetch*`
-methods return the Anchor-decoded account; pool, position-array, tick-array,
-limit-order, and oracle accounts also carry a variable tail that the `*With*`
-and `decode*` methods decode. `withReward` must match the pool's
-liquidity-mining extension, because it changes the size of each position and
-tick.
+`client.state` fetches and decodes program accounts at the default
+commitment of the client's RPC. Each method except `fetchCircuitBreaker`
+throws an `Error` when the account does not exist or is not owned by the
+program. The `fetch*` methods return the decoded account; pool,
+position-array, tick-array, limit-order, and oracle accounts also carry a
+variable tail that the `*With*` and `decode*` methods decode. `withReward`
+must match the pool's liquidity-mining extension, because it changes the size
+of each position and tick.
 
 ### fetchPool
 
@@ -2614,7 +2773,7 @@ fetchPool(poolAddress): Promise<Pool>
 **Parameters**
 
 ```typescript
-poolAddress: PublicKey; // Pool address
+poolAddress: Address; // Pool address
 ```
 
 **Returns**
@@ -2644,7 +2803,7 @@ fetchPoolWithExtensions(poolAddress): Promise<{ pool: Pool; extensions: DecodedP
 **Parameters**
 
 ```typescript
-poolAddress: PublicKey; // Pool address
+poolAddress: Address; // Pool address
 ```
 
 **Returns**
@@ -2657,15 +2816,15 @@ type DecodedPoolExtensions = {
 };
 
 type DecodedPoolRewardInfo = {
-  mint: PublicKey;
-  vault: PublicKey;
-  authority: PublicKey;
-  emissionPerSecond: BN; // Q64.64
-  openTime: BN;
-  endTime: BN;
-  lastUpdateTime: BN;
-  cumulativeSecondsWithEmptyLiquidityReward: BN;
-  rewardGrowthGlobal: BN;
+  mint: Address;
+  vault: Address;
+  authority: Address;
+  emissionPerSecond: bigint; // Q64.64
+  openTime: bigint;
+  endTime: bigint;
+  lastUpdateTime: bigint;
+  cumulativeSecondsWithEmptyLiquidityReward: bigint;
+  rewardGrowthGlobal: bigint;
   rewardTokenFlag: number;
 };
 ```
@@ -2695,7 +2854,7 @@ fetchPoolAndTickArrayBitmapExtension(poolAddress): Promise<{
 **Parameters**
 
 ```typescript
-poolAddress: PublicKey; // Pool address
+poolAddress: Address; // Pool address
 ```
 
 **Returns**
@@ -2709,7 +2868,7 @@ the pool's tick array bitmap extension, from one RPC request.
 ```typescript
 const { pool: poolState, tickArrayBitmapExtension } =
   await client.state.fetchPoolAndTickArrayBitmapExtension(pool);
-const selection = tickArraysForSwap({
+const selection = await tickArraysForSwap({
   pool,
   poolState,
   extensionState: tickArrayBitmapExtension,
@@ -2733,7 +2892,7 @@ fetchPositionArrayWithPositions(positionArrayAddress, opts): Promise<{
 **Parameters**
 
 ```typescript
-positionArrayAddress: PublicKey; // derivePosition(nftMint)
+positionArrayAddress: Address; // derivePosition(nftMint)
 opts.withReward: boolean; // The pool's liquidity-mining extension
 ```
 
@@ -2743,20 +2902,20 @@ The header and one entry per slot, in slot order.
 
 ```typescript
 type DecodedPosition = {
-  unlockedLiquidity: BN;
-  permanentLockedLiquidity: BN;
-  vestingLiquidity: BN;
-  releasedVestingLiquidity: BN;
-  feeGrowthCheckpointX: BN;
-  feeGrowthCheckpointY: BN;
-  feePendingX: BN;
-  feePendingY: BN;
+  unlockedLiquidity: bigint;
+  permanentLockedLiquidity: bigint;
+  vestingLiquidity: bigint;
+  releasedVestingLiquidity: bigint;
+  feeGrowthCheckpointX: bigint;
+  feeGrowthCheckpointY: bigint;
+  feePendingX: bigint;
+  feePendingY: bigint;
   tickLowerId: number;
   tickUpperId: number;
 };
 
 type DecodedPositionWithReward = DecodedPosition & {
-  rewards: { growthInsideCheckpoint: BN; pendingAmount: BN }[];
+  rewards: { growthInsideCheckpoint: bigint; pendingAmount: bigint }[];
 };
 ```
 
@@ -2777,8 +2936,8 @@ fetchPoolAndPositionArray(poolAddress, positionArrayAddress): Promise<{
 **Parameters**
 
 ```typescript
-poolAddress: PublicKey; // Pool address
-positionArrayAddress: PublicKey; // derivePosition(nftMint)
+poolAddress: Address; // Pool address
+positionArrayAddress: Address; // derivePosition(nftMint)
 ```
 
 **Returns**
@@ -2792,7 +2951,10 @@ slots are decoded with the pool's liquidity-mining extension, so no
 
 ```typescript
 const { pool: poolState, positions } =
-  await client.state.fetchPoolAndPositionArray(pool, derivePosition(nftMint));
+  await client.state.fetchPoolAndPositionArray(
+    pool,
+    await derivePosition(nftMint),
+  );
 ```
 
 **Notes**
@@ -2817,7 +2979,7 @@ fetchTickArraysWithTicks(tickArrayAddresses, opts): Promise<{
 **Parameters**
 
 ```typescript
-tickArrayAddresses: PublicKey[]; // Arrays to load
+tickArrayAddresses: Address[]; // Arrays to load
 opts.withReward: boolean; // The pool's liquidity-mining extension
 ```
 
@@ -2827,26 +2989,26 @@ One entry per address, in the given order.
 
 ```typescript
 type DecodedTick = {
-  sqrtPrice: BN;
-  liquidityNet: BN;
-  liquidityGross: BN;
-  feeGrowthOutsideX: BN;
-  feeGrowthOutsideY: BN;
-  refCount: BN;
+  sqrtPrice: bigint;
+  liquidityNet: bigint;
+  liquidityGross: bigint;
+  feeGrowthOutsideX: bigint;
+  feeGrowthOutsideY: bigint;
+  refCount: bigint;
   tickId: number;
   limitOrderAskSide: number;
-  openOrderAmount: BN;
-  totalProcessingOrderAmount: BN;
-  processedOrderRemainingAmount: BN;
-  orderAge: BN;
-  fulfilledOrderAmountX: BN;
-  fulfilledOrderAmountY: BN;
-  limitOrderFeeAskSide: BN;
-  limitOrderFeeBidSide: BN;
+  openOrderAmount: bigint;
+  totalProcessingOrderAmount: bigint;
+  processedOrderRemainingAmount: bigint;
+  orderAge: bigint;
+  fulfilledOrderAmountX: bigint;
+  fulfilledOrderAmountY: bigint;
+  limitOrderFeeAskSide: bigint;
+  limitOrderFeeBidSide: bigint;
 };
 
 type DecodedTickWithReward = DecodedTick & {
-  rewardGrowthsOutside: BN[];
+  rewardGrowthsOutside: bigint[];
 };
 ```
 
@@ -2855,7 +3017,7 @@ type DecodedTickWithReward = DecodedTick & {
 ```typescript
 const index = tickIndexFromId(poolState.tickCurrentId, poolState.tickSpacing);
 const [current] = await client.state.fetchTickArraysWithTicks(
-  [deriveTickArray(pool, index)],
+  [await deriveTickArray(pool, index)],
   { withReward: false },
 );
 ```
@@ -2877,7 +3039,7 @@ decodeLimitOrderData(limitOrderAddress): Promise<DecodedLimitOrderData[]>
 **Parameters**
 
 ```typescript
-limitOrderAddress: PublicKey; // deriveLimitOrder(nftMint)
+limitOrderAddress: Address; // deriveLimitOrder(nftMint)
 ```
 
 **Returns**
@@ -2886,8 +3048,8 @@ One entry per tick the order was placed on.
 
 ```typescript
 type DecodedLimitOrderData = {
-  amount: BN; // Deposited amount; zero once canceled
-  age: BN; // Order age at the tick; zero once canceled
+  amount: bigint; // Deposited amount; zero once canceled
+  age: bigint; // Order age at the tick; zero once canceled
   tickId: number;
   isAsk: number; // 1 for an ask, 0 for a bid
 };
@@ -2906,15 +3068,15 @@ decodeObservations(oracleAddress): Promise<DecodedObservation[]>
 **Parameters**
 
 ```typescript
-oracleAddress: PublicKey; // deriveOracle(pool)
+oracleAddress: Address; // deriveOracle(pool)
 ```
 
 **Returns**
 
 ```typescript
 type DecodedObservation = {
-  lastUpdatedTimestamp: BN;
-  tickCumulative: BN;
+  lastUpdatedTimestamp: bigint;
+  tickCumulative: bigint;
 };
 ```
 
@@ -2933,7 +3095,7 @@ fetchTokenBadge(address): Promise<TokenBadge>
 **Parameters**
 
 ```typescript
-address: PublicKey; // deriveTokenBadge(tokenMint)
+address: Address; // deriveTokenBadge(tokenMint)
 ```
 
 **Returns**
@@ -2943,7 +3105,9 @@ The `TokenBadge` account: `tokenMint` and `mintScore`.
 **Example**
 
 ```typescript
-const badge = await client.state.fetchTokenBadge(deriveTokenBadge(tokenMint));
+const badge = await client.state.fetchTokenBadge(
+  await deriveTokenBadge(tokenMint),
+);
 ```
 
 **Notes**
@@ -2968,9 +3132,10 @@ fetchCircuitBreaker(): Promise<CircuitBreaker | null>
 
 ```typescript
 type CircuitBreaker = {
-  disabledActions: BN; // Bitmask of disabled ActionGroup values
-  nonce: BN; // Incremented by every update
-  padding: BN[];
+  discriminator: ReadonlyUint8Array;
+  disabledActions: bigint; // Bitmask of disabled ActionGroup values
+  nonce: bigint; // Incremented by every update
+  padding: bigint[];
 };
 ```
 
@@ -3032,24 +3197,24 @@ quoteExactIn(params: QuoteExactInParams): QuoteExactInResult
 
 ```typescript
 type QuoteExactInParams = {
-  poolAddress: PublicKey; // Pool address
+  poolAddress: Address; // Pool address
   pool: Pool; // fetchPool / fetchPoolWithExtensions
   poolActivation?: PoolActivationParameters | null; // extensions.activation; required with the ActivationAccess extension
   tickArrays: QuoteTickArray[]; // In traversal order (tickArraysForSwap)
   bitmapExtension?: TickArrayBitmapExtension | null; // Required when the pool has a bitmap extension
-  inputAmount: BN; // Amount sent, before the input mint's transfer fee
+  inputAmount: bigint; // Amount sent, before the input mint's transfer fee
   swapForY: boolean; // true sells X for Y
   hasReferral: boolean; // The swap passes a referral account
-  swapper?: PublicKey | null; // Swapping wallet; a whitelisted swapper can quote before activation
-  currentSlot: BN; // Clock slot
-  currentTimestamp: BN; // Clock unix timestamp
+  swapper?: Address | null; // Swapping wallet; a whitelisted swapper can quote before activation
+  currentSlot: bigint; // Clock slot
+  currentTimestamp: bigint; // Clock unix timestamp
   epoch: bigint; // Clock epoch, for transfer-fee schedules
-  inputMint?: Mint | null; // Unpacked input mint; required when it is a Token-2022 mint
-  outputMint?: Mint | null; // Unpacked output mint; required when it is a Token-2022 mint
+  inputMint?: Account<Mint> | null; // Unpacked input mint; required when it is a Token-2022 mint
+  outputMint?: Account<Mint> | null; // Unpacked output mint; required when it is a Token-2022 mint
 };
 
 type QuoteTickArray = {
-  pool: PublicKey; // tickArray.pool
+  pool: Address; // tickArray.pool
   tickIndex: number; // tickArray.tickIndex
   ticks: DecodedTick[];
 };
@@ -3059,21 +3224,21 @@ type QuoteTickArray = {
 
 ```typescript
 type QuoteExactInResult = {
-  consumedInAmount: BN; // Input the pool takes, after transferFeeIn
-  transferFeeIn: BN; // Input mint transfer fee on inputAmount
-  amountLeft: BN; // Input the loaded tick arrays could not take; the swap reverts unless zero
-  outAmount: BN; // Output the pool sends, before transferFeeOut
-  transferFeeOut: BN; // Output mint transfer fee on outAmount
-  transferFeeExcludedOutAmount: BN; // What the swapper receives; compared with minimumOutputAmount
-  mmFee: BN; // Fee to market-maker liquidity
-  limitOrderFee: BN; // Fee to filled limit orders
-  protocolFee: BN; // Protocol share, after the host and partner fees
-  hostFee: BN; // Paid to the referral account
-  partnerFee: BN; // Accrued to the pool partner
+  consumedInAmount: bigint; // Input the pool takes, after transferFeeIn
+  transferFeeIn: bigint; // Input mint transfer fee on inputAmount
+  amountLeft: bigint; // Input the loaded tick arrays could not take; the swap reverts unless zero
+  outAmount: bigint; // Output the pool sends, before transferFeeOut
+  transferFeeOut: bigint; // Output mint transfer fee on outAmount
+  transferFeeExcludedOutAmount: bigint; // What the swapper receives; compared with minimumOutputAmount
+  mmFee: bigint; // Fee to market-maker liquidity
+  limitOrderFee: bigint; // Fee to filled limit orders
+  protocolFee: bigint; // Protocol share, after the host and partner fees
+  hostFee: bigint; // Paid to the referral account
+  partnerFee: bigint; // Accrued to the pool partner
   feesOnTokenX: boolean; // Whether the fees are taken in token X, as EvtSwap.feesOnTokenX
-  nextSqrtPrice: BN; // Pool sqrt price after the swap
+  nextSqrtPrice: bigint; // Pool sqrt price after the swap
   nextTickId: number; // Pool tick after the swap
-  nextLiquidity: BN; // Active liquidity after the swap
+  nextLiquidity: bigint; // Active liquidity after the swap
   consumedTickArrayIndexes: number[]; // Tick array indexes the swap touched, in order
 };
 ```
@@ -3086,7 +3251,7 @@ const {
   extensions,
   tickArrayBitmapExtension: bitmapExtension,
 } = await client.state.fetchPoolAndTickArrayBitmapExtension(pool);
-const selection = tickArraysForSwap({
+const selection = await tickArraysForSwap({
   pool,
   poolState,
   extensionState: bitmapExtension,
@@ -3096,13 +3261,13 @@ const loaded = await client.state.fetchTickArraysWithTicks(
   selection.tickArrays,
   { withReward: extensions.rewards !== undefined },
 );
-const unpack = (mint: PublicKey, flag: number) =>
-  getMint(connection, mint, "confirmed", getTokenProgram(flag));
+const unpack = (mint: Address) =>
+  fetchMint(rpc, mint, { commitment: "confirmed" });
 const [inputMint, outputMint] = await Promise.all([
-  unpack(poolState.tokenXMint, poolState.tokenXFlag),
-  unpack(poolState.tokenYMint, poolState.tokenYFlag),
+  unpack(poolState.tokenXMint),
+  unpack(poolState.tokenYMint),
 ]);
-const clock = await readClock(connection);
+const clock = await readClock(rpc);
 
 const quote = quoteExactIn({
   poolAddress: pool,
@@ -3114,7 +3279,7 @@ const quote = quoteExactIn({
     ticks,
   })),
   bitmapExtension,
-  inputAmount: new BN(1_000_000),
+  inputAmount: 1_000_000n,
   swapForY: true,
   hasReferral: false,
   currentSlot: clock.slot,
@@ -3163,21 +3328,21 @@ type QuotePartialFillParams = QuoteExactInParams & {
 
 ```typescript
 type QuotePartialFillResult = {
-  amountIn: BN; // Input taken from the swapper, before transferFeeIn
-  transferFeeIn: BN; // Input mint transfer fee on amountIn
-  amountLeft: BN; // Input left with the swapper: inputAmount - amountIn
-  outAmount: BN; // Output the pool sends, before transferFeeOut
-  transferFeeOut: BN; // Output mint transfer fee on outAmount
-  transferFeeExcludedOutAmount: BN; // What the swapper receives; compared with minimumOutputAmount
-  mmFee: BN; // Fee to market-maker liquidity
-  limitOrderFee: BN; // Fee to filled limit orders
-  protocolFee: BN; // Protocol share, after the host and partner fees
-  hostFee: BN; // Paid to the referral account
-  partnerFee: BN; // Accrued to the pool partner
+  amountIn: bigint; // Input taken from the swapper, before transferFeeIn
+  transferFeeIn: bigint; // Input mint transfer fee on amountIn
+  amountLeft: bigint; // Input left with the swapper: inputAmount - amountIn
+  outAmount: bigint; // Output the pool sends, before transferFeeOut
+  transferFeeOut: bigint; // Output mint transfer fee on outAmount
+  transferFeeExcludedOutAmount: bigint; // What the swapper receives; compared with minimumOutputAmount
+  mmFee: bigint; // Fee to market-maker liquidity
+  limitOrderFee: bigint; // Fee to filled limit orders
+  protocolFee: bigint; // Protocol share, after the host and partner fees
+  hostFee: bigint; // Paid to the referral account
+  partnerFee: bigint; // Accrued to the pool partner
   feesOnTokenX: boolean; // Whether the fees are taken in token X, as EvtSwap.feesOnTokenX
-  nextSqrtPrice: BN; // Pool sqrt price after the swap
+  nextSqrtPrice: bigint; // Pool sqrt price after the swap
   nextTickId: number; // Pool tick after the swap
-  nextLiquidity: BN; // Active liquidity after the swap
+  nextLiquidity: bigint; // Active liquidity after the swap
   consumedTickArrayIndexes: number[]; // Tick array indexes the swap touched, in order
 };
 ```
@@ -3188,7 +3353,7 @@ type QuotePartialFillResult = {
 // poolState, extensions, bitmapExtension, the mints and the clock as in the
 // quoteExactIn (pure) example.
 const tickIdLimit = -120;
-const selection = tickArraysForSwap({
+const selection = await tickArraysForSwap({
   pool,
   poolState,
   extensionState: bitmapExtension,
@@ -3210,7 +3375,7 @@ const quote = quotePartialFill({
     ticks,
   })),
   bitmapExtension,
-  inputAmount: new BN(1_000_000),
+  inputAmount: 1_000_000n,
   swapForY: true,
   tickIdLimit,
   hasReferral: false,
@@ -3241,23 +3406,23 @@ instruction reads them.
 **Function**
 
 ```typescript
-tickArraysForSwap(args): {
-  tickArrays: PublicKey[];
+tickArraysForSwap(args): Promise<{
+  tickArrays: Address[];
   requiresBitmapExtension: boolean;
-}
+}>
 ```
 
 **Parameters**
 
 ```typescript
 args: {
-  pool: PublicKey; // Pool address
+  pool: Address; // Pool address
   poolState: PoolBitmapState; // The Pool account, or its tickCurrentId, tickSpacing, tickArrayBitmap, isBitmapExtensionInitialized
   extensionState?: BitmapExtensionState | null; // The bitmap extension account; required when the pool has one
   swapForY: boolean; // Swap direction
   tickIdLimit?: number | null; // swapPartialFill limit; the selection ends at the array holding it
   maxTickArrays?: number; // Arrays to return; default 3
-  programId?: PublicKey; // Default DLMM_PRO_PROGRAM_ID
+  programAddress?: Address; // Default DLMM_PRO_PROGRAM_ADDRESS
 }
 ```
 
@@ -3289,17 +3454,17 @@ calculateTransferFeeExcludedAmount(mint, epoch, transferFeeIncludedAmount): Tran
 **Parameters**
 
 ```typescript
-mint: Mint | null | undefined; // Unpacked mint; null for a mint without a transfer fee
+mint: Account<Mint> | null | undefined; // Unpacked mint; null for a mint without a transfer fee
 epoch: bigint; // Current epoch
-transferFeeIncludedAmount: BN; // Amount sent
+transferFeeIncludedAmount: bigint; // Amount sent
 ```
 
 **Returns**
 
 ```typescript
 type TransferFeeAmount = {
-  amount: BN; // Amount that arrives
-  transferFee: BN; // Token-2022 transfer fee withheld
+  amount: bigint; // Amount that arrives
+  transferFee: bigint; // Token-2022 transfer fee withheld
 };
 ```
 
@@ -3316,9 +3481,9 @@ calculateTransferFeeIncludedAmount(mint, epoch, transferFeeExcludedAmount): Tran
 **Parameters**
 
 ```typescript
-mint: Mint | null | undefined; // Unpacked mint; null for a mint without a transfer fee
+mint: Account<Mint> | null | undefined; // Unpacked mint; null for a mint without a transfer fee
 epoch: bigint; // Current epoch
-transferFeeExcludedAmount: BN; // Amount that must arrive
+transferFeeExcludedAmount: bigint; // Amount that must arrive
 ```
 
 **Returns**
@@ -3329,17 +3494,12 @@ transferFeeExcludedAmount: BN; // Amount that must arrive
 **Example**
 
 ```typescript
-const mint = await getMint(
-  connection,
-  rewardMint,
-  "confirmed",
-  TOKEN_2022_PROGRAM_ID,
-);
-const { epoch } = await connection.getEpochInfo();
+const mint = await fetchMint(rpc, rewardMint, { commitment: "confirmed" });
+const { epoch } = await rpc.getEpochInfo().send();
 const { amount: maxAmount } = calculateTransferFeeIncludedAmount(
   mint,
-  BigInt(epoch),
-  new BN(1_000_000), // must arrive
+  epoch,
+  1_000_000n, // must arrive
 );
 ```
 
@@ -3454,7 +3614,7 @@ Finds the largest multiplier whose deposit fits both token budgets.
 **Function**
 
 ```typescript
-multiplierFromAmounts(args): BN
+multiplierFromAmounts(args): bigint
 ```
 
 **Parameters**
@@ -3464,11 +3624,11 @@ args: {
   ranges: LiquidityRange[]; // shape.ranges
   tickSpacing: number; // The pool's tick spacing
   currentTickId: number; // The pool's current tick
-  currentSqrtPrice: BN; // The pool's sqrt price
-  amountX: BN; // Token X budget, transfer fee included
-  amountY: BN; // Token Y budget, transfer fee included
-  mintX: Mint | null; // Unpacked token X mint; null when it has no transfer fee
-  mintY: Mint | null; // Unpacked token Y mint; null when it has no transfer fee
+  currentSqrtPrice: bigint; // The pool's sqrt price
+  amountX: bigint; // Token X budget, transfer fee included
+  amountY: bigint; // Token Y budget, transfer fee included
+  mintX: Account<Mint> | null; // Unpacked token X mint; null when it has no transfer fee
+  mintY: Account<Mint> | null; // Unpacked token Y mint; null when it has no transfer fee
   epoch: bigint; // Current epoch, for transfer-fee schedules
 }
 ```
@@ -3494,7 +3654,7 @@ Builds the `parameters` of `addLiquidityByWeight` from shape ranges.
 **Function**
 
 ```typescript
-encodeAddLiquidityByWeight(args): AddLiquidityByWeightParameters
+encodeAddLiquidityByWeight(args): NullableOptions<AddLiquidityByWeightParameters>
 ```
 
 **Parameters**
@@ -3503,9 +3663,9 @@ encodeAddLiquidityByWeight(args): AddLiquidityByWeightParameters
 args: {
   ranges: LiquidityRange[]; // shape.ranges, 1..=POSITION_MAX_RANGE
   positionIndexes?: number[]; // Slot of each range; default 0, 1, 2, ...
-  maxAmountX: BN; // Cap on token X paid, transfer fee included
-  maxAmountY: BN; // Cap on token Y paid, transfer fee included
-  multiplier: BN; // Liquidity per weight unit (multiplierFromAmounts)
+  maxAmountX: bigint; // Cap on token X paid, transfer fee included
+  maxAmountY: bigint; // Cap on token Y paid, transfer fee included
+  multiplier: bigint; // Liquidity per weight unit (multiplierFromAmounts)
   expectedLayoutVersion?: number; // Default: no check
 }
 ```
@@ -3542,8 +3702,8 @@ amountsFromShape(args): LiquidityAmounts[]
 args: {
   ranges: LiquidityRange[]; // shape.ranges
   currentTickId: number; // The pool's current tick
-  currentSqrtPrice: BN; // The pool's sqrt price
-  multiplier: BN; // Liquidity per weight unit
+  currentSqrtPrice: bigint; // The pool's sqrt price
+  multiplier: bigint; // Liquidity per weight unit
 }
 ```
 
@@ -3553,9 +3713,9 @@ args: {
 type LiquidityAmounts = {
   tickId: number; // Range lower tick
   tickUpperId: number; // Range upper tick
-  liquidity: BN; // multiplier * weight
-  amountX: BN; // Token X the pool receives, rounded up
-  amountY: BN; // Token Y the pool receives, rounded up
+  liquidity: bigint; // multiplier * weight
+  amountX: bigint; // Token X the pool receives, rounded up
+  amountY: bigint; // Token Y the pool receives, rounded up
 };
 ```
 
@@ -3582,8 +3742,8 @@ limitOrderTicksFromShape(args): ShapeLimitOrderTicks
 args: {
   shape: LiquidityShape; // From buildLiquidityShape with the pool's tick spacing
   side: LimitOrderSide; // "bid" or "ask"
-  unitAmount?: BN; // Amount per weight unit; pass this or totalAmount
-  totalAmount?: BN; // Budget split by weight; pass this or unitAmount
+  unitAmount?: bigint; // Amount per weight unit; pass this or totalAmount
+  totalAmount?: bigint; // Budget split by weight; pass this or unitAmount
   relative?: boolean; // Emit ids as offsets for relativeTick; default false
   includeActiveTick?: boolean; // Bid only: include the column holding the current tick; default false
 }
@@ -3593,8 +3753,8 @@ args: {
 
 ```typescript
 type ShapeLimitOrderTicks = {
-  ticks: { id: number; amount: BN }[]; // parameters.ticks of openLimitOrder
-  amount: BN; // Sum of the tick amounts, before transfer fees
+  ticks: { id: number; amount: bigint }[]; // parameters.ticks of openLimitOrder
+  amount: bigint; // Sum of the tick amounts, before transfer fees
 };
 ```
 
@@ -3706,19 +3866,19 @@ current price.
 **Function**
 
 ```typescript
-getLiquidityFromAmounts(args): BN
+getLiquidityFromAmounts(args): bigint
 ```
 
 **Parameters**
 
 ```typescript
 args: {
-  maxTokenX: BN; // Token X the pool receives
-  maxTokenY: BN; // Token Y the pool receives
+  maxTokenX: bigint; // Token X the pool receives
+  maxTokenY: bigint; // Token Y the pool receives
   tickLowerId: number; // Range lower tick
   tickUpperId: number; // Range upper tick
   tickCurrentId: number; // The pool's current tick
-  currentSqrtPrice: BN; // The pool's sqrt price
+  currentSqrtPrice: bigint; // The pool's sqrt price
 }
 ```
 
@@ -3745,7 +3905,7 @@ price.
 **Function**
 
 ```typescript
-getAmountsFromLiquidity(args): { amountX: BN; amountY: BN }
+getAmountsFromLiquidity(args): { amountX: bigint; amountY: bigint }
 ```
 
 **Parameters**
@@ -3755,8 +3915,8 @@ args: {
   tickCurrentId: number; // The pool's current tick
   tickLowerId: number; // Range lower tick
   tickUpperId: number; // Range upper tick
-  currentSqrtPrice: BN; // The pool's sqrt price
-  liquidity: BN; // Positive for a deposit, negative for a withdrawal
+  currentSqrtPrice: bigint; // The pool's sqrt price
+  liquidity: bigint; // Positive for a deposit, negative for a withdrawal
 }
 ```
 
@@ -3773,7 +3933,7 @@ const { amountX, amountY } = getAmountsFromLiquidity({
   tickLowerId: slot.tickLowerId,
   tickUpperId: slot.tickUpperId,
   currentSqrtPrice: poolState.sqrtPrice,
-  liquidity: slot.unlockedLiquidity.neg(),
+  liquidity: -slot.unlockedLiquidity,
 });
 ```
 
@@ -3784,7 +3944,7 @@ const { amountX, amountY } = getAmountsFromLiquidity({
 **Function**
 
 ```typescript
-liquidityBitmap(positionIndexes): BN
+liquidityBitmap(positionIndexes): bigint
 ```
 
 **Parameters**
@@ -3821,7 +3981,7 @@ positionIndexesFromBitmap(bitmap): number[]
 **Parameters**
 
 ```typescript
-bitmap: BN; // Slot bitmap
+bitmap: bigint; // Slot bitmap
 ```
 
 **Returns**
@@ -3840,7 +4000,7 @@ The slot indexes set in `bitmap`, ascending.
 **Function**
 
 ```typescript
-positionTotalLiquidity(position): BN
+positionTotalLiquidity(position): bigint
 ```
 
 **Parameters**
@@ -3911,14 +4071,14 @@ The mask for `updateLimitOrderDelegatePermission`.
 **Function**
 
 ```typescript
-calculateRewardAmount(timeDelta, emissionPerSecond, rounding): BN
+calculateRewardAmount(timeDelta, emissionPerSecond, rounding): bigint
 ```
 
 **Parameters**
 
 ```typescript
-timeDelta: BN; // Seconds
-emissionPerSecond: BN; // Q64.64 atoms per second
+timeDelta: bigint; // Seconds
+emissionPerSecond: bigint; // Q64.64 atoms per second
 rounding: Rounding; // Up for a funding amount, Down for an emitted amount
 ```
 
@@ -3946,7 +4106,7 @@ the `MAX_TICKS_PER_ARRAY` (128) usable ticks starting at
 **Function**
 
 ```typescript
-getSqrtPriceFromTickId(tickId): BN
+getSqrtPriceFromTickId(tickId): bigint
 ```
 
 **Parameters**
@@ -3983,7 +4143,7 @@ tickIdFromSqrtPrice(sqrtPrice): number
 **Parameters**
 
 ```typescript
-sqrtPrice: BN; // Q64.64, within MIN_SQRT_PRICE..=MAX_SQRT_PRICE
+sqrtPrice: bigint; // Q64.64, within MIN_SQRT_PRICE..=MAX_SQRT_PRICE
 ```
 
 **Returns**
@@ -4019,7 +4179,7 @@ The index of the tick array holding `tickId`.
 
 ```typescript
 const index = tickIndexFromId(poolState.tickCurrentId, poolState.tickSpacing);
-const tickArray = deriveTickArray(pool, index);
+const tickArray = await deriveTickArray(pool, index);
 ```
 
 **Notes**
@@ -4078,16 +4238,16 @@ ascending.
 **Function**
 
 ```typescript
-tickArraysForTickIds(pool, tickIds, tickSpacing, programId?): PublicKey[]
+tickArraysForTickIds(pool, tickIds, tickSpacing, programAddress?): Promise<Address[]>
 ```
 
 **Parameters**
 
 ```typescript
-pool: PublicKey; // Pool address
+pool: Address; // Pool address
 tickIds: number[]; // Tick ids
 tickSpacing: number; // The pool's tick spacing
-programId?: PublicKey; // Default DLMM_PRO_PROGRAM_ID
+programAddress?: Address; // Default DLMM_PRO_PROGRAM_ADDRESS
 ```
 
 **Returns**
@@ -4102,16 +4262,16 @@ The tick arrays holding `tickIds`, deduplicated and ascending by index: the
 **Function**
 
 ```typescript
-tickArraysForRanges(pool, ranges, tickSpacing, programId?): PublicKey[]
+tickArraysForRanges(pool, ranges, tickSpacing, programAddress?): Promise<Address[]>
 ```
 
 **Parameters**
 
 ```typescript
-pool: PublicKey; // Pool address
+pool: Address; // Pool address
 ranges: TickRange[]; // Position ranges
 tickSpacing: number; // The pool's tick spacing
-programId?: PublicKey; // Default DLMM_PRO_PROGRAM_ID
+programAddress?: Address; // Default DLMM_PRO_PROGRAM_ADDRESS
 ```
 
 **Returns**
@@ -4126,30 +4286,31 @@ instead.
 
 ### PDA Helpers
 
-Each helper returns the address only. The optional last `programId`
-argument defaults to the program in the last column.
+Each helper returns the address only, as a `Promise<Address>`. The optional
+last `programAddress` argument defaults to the program in the last column.
 
-| Helper                                                         | Seeds                                                    | Default program            |
-| -------------------------------------------------------------- | -------------------------------------------------------- | -------------------------- |
-| `derivePool(config, tokenXMint, tokenYMint, programId?)`       | `"pool"`, config, the two mints in descending byte order | DLMM_PRO_PROGRAM_ID        |
-| `deriveLaunchPool(tokenXMint, tokenYMint, programId?)`         | `"l_pool"`, the two mints in descending byte order       | DLMM_PRO_PROGRAM_ID        |
-| `derivePoolAuthority(programId?)`                              | `"pool_auth"`                                            | DLMM_PRO_PROGRAM_ID        |
-| `deriveOracle(pool, programId?)`                               | `"oracle"`, pool                                         | DLMM_PRO_PROGRAM_ID        |
-| `deriveReserve(mint, pool, programId?)`                        | `"reserve"`, mint, pool                                  | DLMM_PRO_PROGRAM_ID        |
-| `deriveTickArray(pool, tickArrayIndex, programId?)`            | `"tick_array"`, pool, index as `i32` LE                  | DLMM_PRO_PROGRAM_ID        |
-| `deriveTickArrayBitmapExtension(pool, programId?)`             | `"bitmap"`, pool                                         | DLMM_PRO_PROGRAM_ID        |
-| `derivePosition(nftMint, programId?)`                          | `"position"`, nftMint                                    | DLMM_PRO_PROGRAM_ID        |
-| `deriveLimitOrder(nftMint, programId?)`                        | `"limit_order"`, nftMint                                 | DLMM_PRO_PROGRAM_ID        |
-| `deriveRewardVault(pool, rewardIndex, programId?)`             | `"reward"`, pool, index as `u8`                          | DLMM_PRO_PROGRAM_ID        |
-| `deriveStaticConfig(index, programId?)`                        | `"s_config"`, index as `u64` LE                          | DLMM_PRO_PROGRAM_ID        |
-| `deriveDynamicConfig(poolCreatorAuthority, index, programId?)` | `"d_config"`, poolCreatorAuthority, index as `u64` LE    | DLMM_PRO_PROGRAM_ID        |
-| `deriveOperator(whitelistedAddress, programId?)`               | `"operator"`, whitelistedAddress                         | DLMM_PRO_PROGRAM_ID        |
-| `deriveTokenBadge(tokenMint, programId?)`                      | `"token_badge"`, tokenMint                               | ACCESS_REGISTRY_PROGRAM_ID |
+| Helper                                                              | Seeds                                                    | Default program                 |
+| ------------------------------------------------------------------- | -------------------------------------------------------- | ------------------------------- |
+| `derivePool(config, tokenXMint, tokenYMint, programAddress?)`       | `"pool"`, config, the two mints in descending byte order | DLMM_PRO_PROGRAM_ADDRESS        |
+| `deriveLaunchPool(tokenXMint, tokenYMint, programAddress?)`         | `"l_pool"`, the two mints in descending byte order       | DLMM_PRO_PROGRAM_ADDRESS        |
+| `derivePoolAuthority(programAddress?)`                              | `"pool_auth"`                                            | DLMM_PRO_PROGRAM_ADDRESS        |
+| `deriveEventAuthority(programAddress?)`                             | `"__event_authority"`                                    | DLMM_PRO_PROGRAM_ADDRESS        |
+| `deriveOracle(pool, programAddress?)`                               | `"oracle"`, pool                                         | DLMM_PRO_PROGRAM_ADDRESS        |
+| `deriveReserve(mint, pool, programAddress?)`                        | `"reserve"`, mint, pool                                  | DLMM_PRO_PROGRAM_ADDRESS        |
+| `deriveTickArray(pool, tickArrayIndex, programAddress?)`            | `"tick_array"`, pool, index as `i32` LE                  | DLMM_PRO_PROGRAM_ADDRESS        |
+| `deriveTickArrayBitmapExtension(pool, programAddress?)`             | `"bitmap"`, pool                                         | DLMM_PRO_PROGRAM_ADDRESS        |
+| `derivePosition(nftMint, programAddress?)`                          | `"position"`, nftMint                                    | DLMM_PRO_PROGRAM_ADDRESS        |
+| `deriveLimitOrder(nftMint, programAddress?)`                        | `"limit_order"`, nftMint                                 | DLMM_PRO_PROGRAM_ADDRESS        |
+| `deriveRewardVault(pool, rewardIndex, programAddress?)`             | `"reward"`, pool, index as `u8`                          | DLMM_PRO_PROGRAM_ADDRESS        |
+| `deriveStaticConfig(index, programAddress?)`                        | `"s_config"`, index as `u64` LE                          | DLMM_PRO_PROGRAM_ADDRESS        |
+| `deriveDynamicConfig(poolCreatorAuthority, index, programAddress?)` | `"d_config"`, poolCreatorAuthority, index as `u64` LE    | DLMM_PRO_PROGRAM_ADDRESS        |
+| `deriveOperator(whitelistedAddress, programAddress?)`               | `"operator"`, whitelistedAddress                         | DLMM_PRO_PROGRAM_ADDRESS        |
+| `deriveTokenBadge(tokenMint, programAddress?)`                      | `"token_badge"`, tokenMint                               | ACCESS_REGISTRY_PROGRAM_ADDRESS |
 
-`deriveStaticConfig` and `deriveDynamicConfig` take the index as a `BN` or a
-`number`. `deriveRewardVault` throws `InvalidRewardIndex` for an index
+`deriveStaticConfig` and `deriveDynamicConfig` take the index as a `bigint`
+or a `number`. `deriveRewardVault` throws `InvalidRewardIndex` for an index
 outside `0..NUM_REWARDS - 1`. For an access-registry operator, pass
-`ACCESS_REGISTRY_PROGRAM_ID` to `deriveOperator`.
+`ACCESS_REGISTRY_PROGRAM_ADDRESS` to `deriveOperator`.
 
 ---
 
@@ -4158,14 +4319,14 @@ outside `0..NUM_REWARDS - 1`. For an access-registry operator, pass
 **Function**
 
 ```typescript
-findNftAccount(nftMint, owner): PublicKey
+findNftAccount(nftMint, owner): Promise<Address>
 ```
 
 **Parameters**
 
 ```typescript
-nftMint: PublicKey; // Position or limit-order NFT mint
-owner: PublicKey; // NFT owner; may be off curve
+nftMint: Address; // Position or limit-order NFT mint
+owner: Address; // NFT owner; may be off curve
 ```
 
 **Returns**
@@ -4180,7 +4341,7 @@ The owner's Token-2022 associated token account for the NFT, the default
 **Function**
 
 ```typescript
-getTokenProgram(tokenProgramFlag): PublicKey
+getTokenProgram(tokenProgramFlag): Address
 ```
 
 **Parameters**
@@ -4191,18 +4352,17 @@ tokenProgramFlag: number; // poolState.tokenXFlag or tokenYFlag (TokenProgramFla
 
 **Returns**
 
-`TOKEN_PROGRAM_ID` for `TokenProgramFlags.TokenProgram`, `TOKEN_2022_PROGRAM_ID`
-for `TokenProgramFlags.TokenProgram2022`.
+`TOKEN_PROGRAM_ADDRESS` for `TokenProgramFlags.TokenProgram`,
+`TOKEN_2022_PROGRAM_ADDRESS` for `TokenProgramFlags.TokenProgram2022`.
 
 **Example**
 
 ```typescript
-const userTokenX = getAssociatedTokenAddressSync(
-  poolState.tokenXMint,
-  owner.publicKey,
-  false,
-  getTokenProgram(poolState.tokenXFlag),
-);
+const [userTokenX] = await findAssociatedTokenPda({
+  mint: poolState.tokenXMint,
+  owner: owner.address,
+  tokenProgram: getTokenProgram(poolState.tokenXFlag),
+});
 ```
 
 **Notes**
@@ -4216,14 +4376,14 @@ const userTokenX = getAssociatedTokenAddressSync(
 **Function**
 
 ```typescript
-wrapSOLInstruction(from, to, amount): TransactionInstruction[]
+wrapSOLInstruction(from, to, amount): Instruction[]
 ```
 
 **Parameters**
 
 ```typescript
-from: PublicKey; // Source of the lamports; must sign
-to: PublicKey; // Wrapped SOL account
+from: TransactionSigner; // Source of the lamports; must sign
+to: Address; // Wrapped SOL account
 amount: bigint; // Lamports to wrap
 ```
 
@@ -4238,14 +4398,14 @@ A transfer of `amount` lamports and a sync-native instruction.
 **Function**
 
 ```typescript
-unwrapSOLInstruction(owner, receiver?): TransactionInstruction
+unwrapSOLInstruction(owner, receiver?): Promise<Instruction>
 ```
 
 **Parameters**
 
 ```typescript
-owner: PublicKey; // Owner of the wrapped SOL account; must sign
-receiver?: PublicKey; // Receives the lamports; default owner
+owner: TransactionSigner; // Owner of the wrapped SOL account; must sign
+receiver?: Address; // Receives the lamports; default owner
 ```
 
 **Returns**
@@ -4259,14 +4419,13 @@ A close of the owner's wrapped SOL account.
 **Function**
 
 ```typescript
-readClock(connection, commitment?): Promise<{ slot: BN; timestamp: BN; epoch: bigint }>
+readClock(rpc): Promise<{ slot: bigint; timestamp: bigint; epoch: bigint }>
 ```
 
 **Parameters**
 
 ```typescript
-connection: Connection;
-commitment?: Commitment;
+rpc: DlmmProRpc;
 ```
 
 **Returns**
@@ -4286,21 +4445,20 @@ you omit.
 **Function**
 
 ```typescript
-getExtraAccountMetasForTransferHook(connection, leg, commitment?): Promise<AccountMeta[]>
+getExtraAccountMetasForTransferHook(rpc, leg): Promise<AccountMeta[]>
 ```
 
 **Parameters**
 
 ```typescript
-connection: Connection; // RPC connection
+rpc: DlmmProRpc; // RPC
 leg: TransferHookLeg;
-commitment?: Commitment; // Commitment for the mint and hook account reads
 
 type TransferHookLeg = {
-  mint: PublicKey; // Transferred mint
-  source: PublicKey; // Source token account
-  destination: PublicKey; // Destination token account
-  authority: PublicKey; // Transfer authority: the user, or derivePoolAuthority() for a transfer out of the pool
+  mint: Address; // Transferred mint
+  source: Address; // Source token account
+  destination: Address; // Destination token account
+  authority: Address; // Transfer authority: the user, or derivePoolAuthority() for a transfer out of the pool
 };
 ```
 
@@ -4314,11 +4472,11 @@ without a hook.
 **Example**
 
 ```typescript
-const transferHookY = await getExtraAccountMetasForTransferHook(connection, {
+const transferHookY = await getExtraAccountMetasForTransferHook(rpc, {
   mint: poolState.tokenYMint,
-  source: deriveReserve(poolState.tokenYMint, pool),
+  source: await deriveReserve(poolState.tokenYMint, pool),
   destination: userTokenY,
-  authority: derivePoolAuthority(),
+  authority: await derivePoolAuthority(),
 });
 ```
 
@@ -4434,8 +4592,8 @@ const canSwap = isActionEnabled(circuitBreaker, ActionGroup.Swap);
 ### Raw Account Decoders
 
 These decode the variable tail of raw account data, for example from an
-`onAccountChange` subscription. Each throws an `Error` when the data is not
-that account type.
+`accountNotifications` subscription. Each throws an `Error` when the data is
+not that account type.
 
 | Function                                    | Returns                                              |
 | ------------------------------------------- | ---------------------------------------------------- |
@@ -4448,9 +4606,14 @@ that account type.
 **Example**
 
 ```typescript
-connection.onAccountChange(derivePosition(nftMint), ({ data }) => {
+const abortController = new AbortController();
+const notifications = await rpcSubscriptions
+  .accountNotifications(await derivePosition(nftMint), { encoding: "base64" })
+  .subscribe({ abortSignal: abortController.signal });
+for await (const { value } of notifications) {
+  const data = getBase64Encoder().encode(value.data[0]);
   const positions = decodePositionsFromData(data, withReward);
-});
+}
 ```
 
 ---
@@ -4479,7 +4642,7 @@ TimeBased slot, `activationPoint` must be the current point; pass `null`.
 **Function**
 
 ```typescript
-bpsToFeeNumerator(bps: number): BN
+bpsToFeeNumerator(bps: number): bigint
 ```
 
 **Parameters**
@@ -4685,13 +4848,13 @@ numberOfPeriod)` bps, so the fee settles at or before `priceMultiple`.
 **Function**
 
 ```typescript
-encodeFixedBaseFeeData(cliffFeeNumerator): number[]
+encodeFixedBaseFeeData(cliffFeeNumerator): Uint8Array
 ```
 
 **Parameters**
 
 ```typescript
-cliffFeeNumerator: BN | number; // The fee, over FEE_DENOMINATOR
+cliffFeeNumerator: bigint | number; // The fee, over FEE_DENOMINATOR
 ```
 
 **Returns**
@@ -4708,16 +4871,16 @@ down every `periodFrequency` slots or seconds.
 **Function**
 
 ```typescript
-encodeTimeSchedulerBaseFeeData(params: TimeSchedulerParams): number[]
+encodeTimeSchedulerBaseFeeData(params: TimeSchedulerParams): Uint8Array
 ```
 
 **Parameters**
 
 ```typescript
 type TimeSchedulerParams = {
-  cliffFeeNumerator: BN | number; // Fee at the activation point
-  periodFrequency: BN | number; // Period length, in slots or seconds per the activation type
-  reductionFactor: BN | number; // Linear: numerator removed per period; exponential: basis points removed per period
+  cliffFeeNumerator: bigint | number; // Fee at the activation point
+  periodFrequency: bigint | number; // Period length, in slots or seconds per the activation type
+  reductionFactor: bigint | number; // Linear: numerator removed per period; exponential: basis points removed per period
   numberOfPeriod: number; // Periods until the fee settles
 };
 ```
@@ -4760,15 +4923,15 @@ rises above its initial value.
 **Function**
 
 ```typescript
-encodeMarketCapSchedulerBaseFeeData(params: MarketCapSchedulerParams): number[]
+encodeMarketCapSchedulerBaseFeeData(params: MarketCapSchedulerParams): Uint8Array
 ```
 
 **Parameters**
 
 ```typescript
 type MarketCapSchedulerParams = {
-  cliffFeeNumerator: BN | number; // Fee at or below the initial price
-  reductionFactor: BN | number; // Linear: numerator removed per step; exponential: basis points removed per step
+  cliffFeeNumerator: bigint | number; // Fee at or below the initial price
+  reductionFactor: bigint | number; // Linear: numerator removed per step; exponential: basis points removed per step
   sqrtPriceStepBps: number; // Sqrt-price rise per step, in basis points of the initial sqrt price
   schedulerExpirationDuration: number; // Slots or seconds after activation when the fee settles regardless of price
   numberOfPeriod: number; // Steps until the fee settles
@@ -4799,17 +4962,17 @@ Evaluates a pool's base fee the way the program does.
 **Function**
 
 ```typescript
-getBaseFeeNumerator(baseFee, currentPoint, activationPoint, initSqrtPrice, currentSqrtPrice): BN
+getBaseFeeNumerator(baseFee, currentPoint, activationPoint, initSqrtPrice, currentSqrtPrice): bigint
 ```
 
 **Parameters**
 
 ```typescript
 baseFee: BaseFeeConfig; // poolState.feeConfig.baseFee
-currentPoint: BN; // Current slot or timestamp, per poolState.activationType
-activationPoint: BN; // poolState.activationPoint
-initSqrtPrice: BN; // poolState.initSqrtPrice
-currentSqrtPrice: BN; // poolState.sqrtPrice
+currentPoint: bigint; // Current slot or timestamp, per poolState.activationType
+activationPoint: bigint; // poolState.activationPoint
+initSqrtPrice: bigint; // poolState.initSqrtPrice
+currentSqrtPrice: bigint; // poolState.sqrtPrice
 ```
 
 **Returns**
@@ -4821,7 +4984,7 @@ when enabled, and caps the total at `MAX_FEE_NUMERATOR`.
 
 ```typescript
 const poolState = await client.state.fetchPool(pool);
-const clock = await readClock(connection);
+const clock = await readClock(rpc);
 const currentPoint =
   poolState.activationType === ActivationType.Slot
     ? clock.slot
@@ -4868,7 +5031,7 @@ bondingCurveActivationParameters(params: BondingCurveActivationParams): PoolActi
 
 ```typescript
 type BondingCurveActivationParams = {
-  targetIncreaseBps: BN | number; // Target sqrt price in basis points of the initial one; above 10000 (20000 doubles it)
+  targetIncreaseBps: bigint | number; // Target sqrt price in basis points of the initial one; above 10000 (20000 doubles it)
 };
 ```
 
@@ -4882,9 +5045,9 @@ withdrawals once a swap takes the sqrt price to
 
 ```typescript
 const poolActivation = {
-  whitelistedSwap: PublicKey.default,
-  whitelistedAddLiquidity: creator.publicKey, // seeds the pool before the target
-  whitelistedRemoveLiquidity: PublicKey.default,
+  whitelistedSwap: DEFAULT_ADDRESS,
+  whitelistedAddLiquidity: creator.address, // seeds the pool before the target
+  whitelistedRemoveLiquidity: DEFAULT_ADDRESS,
   activations: [
     openActivationParameters(),
     bondingCurveActivationParameters({ targetIncreaseBps: 20_000 }),
@@ -4912,9 +5075,9 @@ timeBasedActivationParameters(params: TimeBasedActivationParams): PoolActivation
 
 ```typescript
 type TimeBasedActivationParams = {
-  swapPoint: BN; // Slot or timestamp swaps open; must equal the pool's activationPoint
-  addLiquidityPoint: BN; // Slot or timestamp deposits open
-  removeLiquidityPoint: BN; // Slot or timestamp withdrawals open
+  swapPoint: bigint; // Slot or timestamp swaps open; must equal the pool's activationPoint
+  addLiquidityPoint: bigint; // Slot or timestamp deposits open
+  removeLiquidityPoint: bigint; // Slot or timestamp withdrawals open
 };
 ```
 
@@ -4926,13 +5089,13 @@ An activation slot that opens each action at its point.
 
 ```typescript
 // activationType: ActivationType.Timestamp, activationPoint: swapPoint
-const { timestamp } = await readClock(connection);
-const swapPoint = timestamp.addn(3_600);
+const { timestamp } = await readClock(rpc);
+const swapPoint = timestamp + 3_600n;
 const activations = [
   openActivationParameters(),
   timeBasedActivationParameters({
     swapPoint,
-    addLiquidityPoint: timestamp.addn(600),
+    addLiquidityPoint: timestamp + 600n,
     removeLiquidityPoint: swapPoint,
   }),
 ];
@@ -5071,11 +5234,13 @@ Values are numbered from 0 in the order listed.
 
 | Constant                              | Value                                           |
 | ------------------------------------- | ----------------------------------------------- |
-| `DLMM_PRO_PROGRAM_ID`                 | `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n`   |
-| `ACCESS_REGISTRY_PROGRAM_ID`          | `regUFehW9oycnaV2auYyfqyYjKG1W1uLNT7rtUeemQr`   |
+| `DLMM_PRO_PROGRAM_ADDRESS`            | `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n`   |
+| `ACCESS_REGISTRY_PROGRAM_ADDRESS`     | `regUFehW9oycnaV2auYyfqyYjKG1W1uLNT7rtUeemQr`   |
+| `DEFAULT_ADDRESS`                     | The all-zero address of a key that is not set   |
+| `NATIVE_MINT`                         | The wrapped SOL mint                            |
 | `WHITELISTED_QUOTE_MINTS`             | Wrapped SOL and USDC                            |
 | `MIN_TICK_ID` / `MAX_TICK_ID`         | -443636 / 443636                                |
-| `MIN_SQRT_PRICE` / `MAX_SQRT_PRICE`   | Q64.64 sqrt-price bounds (`BN`)                 |
+| `MIN_SQRT_PRICE` / `MAX_SQRT_PRICE`   | Q64.64 sqrt-price bounds (`bigint`)             |
 | `MAX_TICK_SPACING`                    | 256                                             |
 | `MAX_TICKS_PER_ARRAY`                 | 128                                             |
 | `BITMAP_SIZE`                         | 512; the inline bitmap covers indexes -512..511 |
@@ -5084,22 +5249,22 @@ Values are numbered from 0 in the order listed.
 | `MAX_LIQUIDITY_WEIGHT`                | 255                                             |
 | `NUM_REWARDS`                         | 2 reward slots per pool                         |
 | `CREATOR_REWARD_INDEX`                | 0                                               |
-| `MIN_REWARD_DURATION`                 | 86,400 s (`BN`)                                 |
-| `MAX_REWARD_DURATION`                 | 31,536,000 s (`BN`)                             |
-| `MAX_REWARD_START_DELAY`              | 2,592,000 s (`BN`)                              |
-| `MAX_VESTING_DURATION`                | 315,360,000 s (`BN`)                            |
-| `MAX_VESTING_DURATION_SLOT`           | 1,576,800,000 slots (`BN`)                      |
+| `MIN_REWARD_DURATION`                 | 86,400 s (`bigint`)                             |
+| `MAX_REWARD_DURATION`                 | 31,536,000 s (`bigint`)                         |
+| `MAX_REWARD_START_DELAY`              | 2,592,000 s (`bigint`)                          |
+| `MAX_VESTING_DURATION`                | 315,360,000 s (`bigint`)                        |
+| `MAX_VESTING_DURATION_SLOT`           | 1,576,800,000 slots (`bigint`)                  |
 | `MAX_TIME_BUFFER` / `MAX_SLOT_BUFFER` | 2,592,000 s / 12,960,000 slots                  |
 | `MS_PER_SLOT`                         | 200 ms                                          |
 | `MAX_OBSERVATION_LENGTH`              | 500                                             |
-| `MAX_REFERENCE_AGE`                   | 3,600 s (`BN`)                                  |
+| `MAX_REFERENCE_AGE`                   | 3,600 s (`bigint`)                              |
 | `DYNAMIC_FEE_FILTER_PERIOD`           | 10 s                                            |
 | `DYNAMIC_FEE_DECAY_PERIOD`            | 120 s                                           |
 | `DYNAMIC_FEE_REDUCTION_FACTOR`        | 5,000 (50%)                                     |
 | `DYNAMIC_FEE_MAX_PRICE_CHANGE_BPS`    | 1,500 (15%)                                     |
-| `FEE_DENOMINATOR`                     | 1,000,000,000 (`BN`)                            |
-| `MIN_FEE_NUMERATOR`                   | 100,000, 0.01% (`BN`)                           |
-| `MAX_FEE_NUMERATOR`                   | 990,000,000, 99% (`BN`)                         |
+| `FEE_DENOMINATOR`                     | 1,000,000,000 (`bigint`)                        |
+| `MIN_FEE_NUMERATOR`                   | 100,000, 0.01% (`bigint`)                       |
+| `MAX_FEE_NUMERATOR`                   | 990,000,000, 99% (`bigint`)                     |
 | `MAX_BASIS_POINT`                     | 10,000                                          |
 | `MM_PROTOCOL_FEE_BPS`                 | 1,000: protocol share of the market-maker fee   |
 | `MM_LAUNCH_POOL_PROTOCOL_FEE_BPS`     | 2,000: the same on a launch pool                |
@@ -5109,7 +5274,7 @@ Values are numbered from 0 in the order listed.
 | `MAX_PARTNER_FEE_BPS`                 | 5,000                                           |
 | `MAX_POSITION_DELEGATE_PERMISSION`    | 31                                              |
 | `MAX_LIMIT_ORDER_DELEGATE_PERMISSION` | 1                                               |
-| `Q64`                                 | 2^64 (`BN`)                                     |
+| `Q64`                                 | 2^64 (`bigint`)                                 |
 
 ---
 

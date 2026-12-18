@@ -1,113 +1,118 @@
 import {
-  array,
-  i32,
-  i64,
-  i128,
-  publicKey,
-  struct,
-  u8,
-  u64,
-  u128,
-  type Layout,
-} from "@coral-xyz/borsh";
+  fixCodecSize,
+  getAddressCodec,
+  getArrayCodec,
+  getBytesCodec,
+  getI32Codec,
+  getI64Codec,
+  getI128Codec,
+  getStructCodec,
+  getU8Codec,
+  getU64Codec,
+  getU128Codec,
+  padRightCodec,
+} from "@solana/kit";
 import { NUM_REWARDS, NUMBER_OF_ACTIVATION_MODES } from "../constants";
 
-const bytes = (length: number, property?: string) =>
-  array(u8(), length, property);
-
-export const POOL_REWARD_INFO_LAYOUT = struct([
-  publicKey("mint"),
-  publicKey("vault"),
-  publicKey("authority"),
-  u128("emissionPerSecond"),
-  u64("openTime"),
-  u64("endTime"),
-  u64("lastUpdateTime"),
-  u64("cumulativeSecondsWithEmptyLiquidityReward"),
-  u128("rewardGrowthGlobal"),
-  u8("rewardTokenFlag"),
-  bytes(15),
+export const POOL_REWARD_INFO_LAYOUT = getStructCodec([
+  ["mint", getAddressCodec()],
+  ["vault", getAddressCodec()],
+  ["authority", getAddressCodec()],
+  ["emissionPerSecond", getU128Codec()],
+  ["openTime", getU64Codec()],
+  ["endTime", getU64Codec()],
+  ["lastUpdateTime", getU64Codec()],
+  ["cumulativeSecondsWithEmptyLiquidityReward", getU64Codec()],
+  ["rewardGrowthGlobal", getU128Codec()],
+  ["rewardTokenFlag", padRightCodec(getU8Codec(), 15)],
 ]);
 
-export const POOL_REWARD_LAYOUT = struct([
-  array(POOL_REWARD_INFO_LAYOUT, NUM_REWARDS, "rewards"),
+export const POOL_REWARD_LAYOUT = getStructCodec([
+  ["rewards", getArrayCodec(POOL_REWARD_INFO_LAYOUT, { size: NUM_REWARDS })],
 ]);
 
-const POOL_ACTIVATION_INFO_LAYOUT = struct([
-  u8("activationMode"),
-  bytes(15, "data"),
+const POOL_ACTIVATION_INFO_LAYOUT = getStructCodec([
+  ["activationMode", getU8Codec()],
+  ["data", fixCodecSize(getBytesCodec(), 15)],
 ]);
 
-export const POOL_ACTIVATION_LAYOUT = struct([
-  publicKey("whitelistedSwap"),
-  publicKey("whitelistedAddLiquidity"),
-  publicKey("whitelistedRemoveLiquidity"),
-  array(POOL_ACTIVATION_INFO_LAYOUT, NUMBER_OF_ACTIVATION_MODES, "activations"),
+export const POOL_ACTIVATION_LAYOUT = getStructCodec([
+  ["whitelistedSwap", getAddressCodec()],
+  ["whitelistedAddLiquidity", getAddressCodec()],
+  ["whitelistedRemoveLiquidity", getAddressCodec()],
+  [
+    "activations",
+    getArrayCodec(POOL_ACTIVATION_INFO_LAYOUT, {
+      size: NUMBER_OF_ACTIVATION_MODES,
+    }),
+  ],
 ]);
 
-const POSITION_FIELDS: Layout<unknown>[] = [
-  u128("unlockedLiquidity"),
-  u128("permanentLockedLiquidity"),
-  u128("vestingLiquidity"),
-  u128("releasedVestingLiquidity"),
-  u128("feeGrowthCheckpointX"),
-  u128("feeGrowthCheckpointY"),
-  u64("feePendingX"),
-  u64("feePendingY"),
-  i32("tickLowerId"),
-  i32("tickUpperId"),
-  bytes(8),
-];
+const POSITION_FIELDS = [
+  ["unlockedLiquidity", getU128Codec()],
+  ["permanentLockedLiquidity", getU128Codec()],
+  ["vestingLiquidity", getU128Codec()],
+  ["releasedVestingLiquidity", getU128Codec()],
+  ["feeGrowthCheckpointX", getU128Codec()],
+  ["feeGrowthCheckpointY", getU128Codec()],
+  ["feePendingX", getU64Codec()],
+  ["feePendingY", getU64Codec()],
+  ["tickLowerId", getI32Codec()],
+  ["tickUpperId", padRightCodec(getI32Codec(), 8)],
+] as const;
 
-export const POSITION_LAYOUT = struct(POSITION_FIELDS);
+export const POSITION_LAYOUT = getStructCodec(POSITION_FIELDS);
 
-const POSITION_REWARD_INFO_LAYOUT = struct([
-  u128("growthInsideCheckpoint"),
-  u64("pendingAmount"),
-  bytes(8),
+const POSITION_REWARD_INFO_LAYOUT = getStructCodec([
+  ["growthInsideCheckpoint", getU128Codec()],
+  ["pendingAmount", padRightCodec(getU64Codec(), 8)],
 ]);
 
-export const POSITION_WITH_REWARD_LAYOUT = struct([
+export const POSITION_WITH_REWARD_LAYOUT = getStructCodec([
   ...POSITION_FIELDS,
-  array(POSITION_REWARD_INFO_LAYOUT, NUM_REWARDS, "rewards"),
+  [
+    "rewards",
+    getArrayCodec(POSITION_REWARD_INFO_LAYOUT, { size: NUM_REWARDS }),
+  ],
 ]);
 
-const TICK_FIELDS: Layout<unknown>[] = [
-  u128("sqrtPrice"),
-  i128("liquidityNet"),
-  u128("liquidityGross"),
-  u128("feeGrowthOutsideX"),
-  u128("feeGrowthOutsideY"),
-  u64("refCount"),
-  i32("tickId"),
-  bytes(3),
-  u8("limitOrderAskSide"),
-  u64("openOrderAmount"),
-  u64("totalProcessingOrderAmount"),
-  u64("processedOrderRemainingAmount"),
-  u64("orderAge"),
-  u64("fulfilledOrderAmountX"),
-  u64("fulfilledOrderAmountY"),
-  u64("limitOrderFeeAskSide"),
-  u64("limitOrderFeeBidSide"),
-];
+const TICK_FIELDS = [
+  ["sqrtPrice", getU128Codec()],
+  ["liquidityNet", getI128Codec()],
+  ["liquidityGross", getU128Codec()],
+  ["feeGrowthOutsideX", getU128Codec()],
+  ["feeGrowthOutsideY", getU128Codec()],
+  ["refCount", getU64Codec()],
+  ["tickId", padRightCodec(getI32Codec(), 3)],
+  ["limitOrderAskSide", getU8Codec()],
+  ["openOrderAmount", getU64Codec()],
+  ["totalProcessingOrderAmount", getU64Codec()],
+  ["processedOrderRemainingAmount", getU64Codec()],
+  ["orderAge", getU64Codec()],
+  ["fulfilledOrderAmountX", getU64Codec()],
+  ["fulfilledOrderAmountY", getU64Codec()],
+  ["limitOrderFeeAskSide", getU64Codec()],
+  ["limitOrderFeeBidSide", getU64Codec()],
+] as const;
 
-export const TICK_LAYOUT = struct(TICK_FIELDS);
+export const TICK_LAYOUT = getStructCodec(TICK_FIELDS);
 
-export const TICK_WITH_REWARD_LAYOUT = struct([
+export const TICK_WITH_REWARD_LAYOUT = getStructCodec([
   ...TICK_FIELDS,
-  array(u128(), NUM_REWARDS, "rewardGrowthsOutside"),
+  [
+    "rewardGrowthsOutside",
+    getArrayCodec(getU128Codec(), { size: NUM_REWARDS }),
+  ],
 ]);
 
-export const LIMIT_ORDER_DATA_LAYOUT = struct([
-  u64("amount"),
-  u64("age"),
-  i32("tickId"),
-  u8("isAsk"),
-  bytes(3),
+export const LIMIT_ORDER_DATA_LAYOUT = getStructCodec([
+  ["amount", getU64Codec()],
+  ["age", getU64Codec()],
+  ["tickId", getI32Codec()],
+  ["isAsk", padRightCodec(getU8Codec(), 3)],
 ]);
 
-export const OBSERVATION_LAYOUT = struct([
-  u64("lastUpdatedTimestamp"),
-  i64("tickCumulative"),
+export const OBSERVATION_LAYOUT = getStructCodec([
+  ["lastUpdatedTimestamp", getU64Codec()],
+  ["tickCumulative", getI64Codec()],
 ]);

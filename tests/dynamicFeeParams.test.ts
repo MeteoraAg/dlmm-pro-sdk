@@ -46,7 +46,7 @@ describe("getDynamicFeeParams", () => {
 
   it("caps the variable fee at 20% of the base fee", () => {
     const params = getDynamicFeeParams(600, 256);
-    const cap = bpsToFeeNumerator(600).muln(20).divn(100);
+    const cap = (bpsToFeeNumerator(600) * 20n) / 100n;
     const fee = calculateTradingFeeNumerator(
       params.variableFeeControl,
       params.maxVolatilityAccumulator,
@@ -60,8 +60,8 @@ describe("getDynamicFeeParams", () => {
     expect(params.decayPeriod).toBe(DYNAMIC_FEE_DECAY_PERIOD);
     expect(params.reductionFactor).toBe(DYNAMIC_FEE_REDUCTION_FACTOR);
     expect(params.minDeltaTickForSignificantSwap).toBe(256);
-    expect(fee.lte(cap)).toBe(true);
-    expect(next.gt(cap)).toBe(true);
+    expect(fee <= cap).toBe(true);
+    expect(next > cap).toBe(true);
   });
 
   it("reproduces the static-config controls", () => {
@@ -70,17 +70,17 @@ describe("getDynamicFeeParams", () => {
         maxVolatilityAccumulator: STATIC_CONFIG_VOLATILITY,
       });
       expect(params.variableFeeControl).toBe(variableFeeControl);
-      const cap = bpsToFeeNumerator(baseFeeBps).muln(20).divn(100);
+      const cap = (bpsToFeeNumerator(baseFeeBps) * 20n) / 100n;
       const fee = calculateTradingFeeNumerator(
         variableFeeControl,
         STATIC_CONFIG_VOLATILITY,
       );
-      expect(fee.lte(cap)).toBe(true);
+      expect(fee <= cap).toBe(true);
       expect(
         calculateTradingFeeNumerator(
           variableFeeControl + 1,
           STATIC_CONFIG_VOLATILITY,
-        ).gt(cap),
+        ) > cap,
       ).toBe(true);
     }
   });

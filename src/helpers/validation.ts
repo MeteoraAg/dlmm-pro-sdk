@@ -1,4 +1,4 @@
-import BN from "bn.js";
+import type { ReadonlyUint8Array } from "@solana/kit";
 import {
   MAX_BASIS_POINT,
   MAX_TICK_ID,
@@ -6,7 +6,8 @@ import {
   MIN_TICK_ID,
 } from "../constants";
 import { PoolError } from "../errors";
-import type { FeeLimit } from "../types";
+import type { FeeLimit } from "../generated";
+import type { NullableOptions } from "../types";
 import {
   I32_MAX,
   I32_MIN,
@@ -38,7 +39,7 @@ export function assertTickIdLimit(tickIdLimit: number | null): void {
   }
 }
 
-export function assertZeroPadding(padding: number[]): void {
+export function assertZeroPadding(padding: ReadonlyUint8Array): void {
   if (padding.some((byte) => byte !== 0)) {
     throw PoolError.invalidParameters("padding must be zero");
   }
@@ -68,13 +69,13 @@ export function assertI32(value: number, name: string): void {
   }
 }
 
-export function assertU64(value: BN, name: string): void {
+export function assertU64(value: bigint, name: string): void {
   if (!isUnsigned(value, U64_MAX)) {
     throw PoolError.invalidParameters(`${name} must be a u64`);
   }
 }
 
-export function assertU128(value: BN, name: string): void {
+export function assertU128(value: bigint, name: string): void {
   if (!isUnsigned(value, U128_MAX)) {
     throw PoolError.invalidParameters(`${name} must be a u128`);
   }
@@ -86,7 +87,7 @@ export function assertOptionalU16(value: number | null, name: string): void {
   }
 }
 
-export function assertFeeLimit(feeLimit: FeeLimit): void {
+export function assertFeeLimit(feeLimit: NullableOptions<FeeLimit>): void {
   assertOptionalU16(
     feeLimit.maxTransferFeeInputMintBps,
     "feeLimit.maxTransferFeeInputMintBps",

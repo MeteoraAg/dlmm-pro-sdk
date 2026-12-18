@@ -1,31 +1,57 @@
-import { PublicKey, Transaction, type AccountMeta } from "@solana/web3.js";
-import BN from "bn.js";
+import {
+  addSignersToInstruction,
+  upgradeRoleToSigner,
+  type AccountMeta,
+  type Address,
+  type Instruction,
+  type TransactionSigner,
+} from "@solana/kit";
+import { DEFAULT_ADDRESS } from "../constants";
 import { PoolError } from "../errors";
+import {
+  getClaimPartnerFeeInstruction,
+  getIncreaseOracleLengthInstruction,
+  getInitializeLaunchPoolInstruction,
+  getInitializePoolWithDynamicConfigInstruction,
+  getInitializePoolWithStaticConfigInstruction,
+  getInitializeTickArrayInstruction,
+  getInitializeTickBitmapExtensionInstruction,
+  getSwapInstruction,
+  getSwapPartialFillInstruction,
+  type InitializePoolWithDynamicParameters,
+  type SwapExactInParameters,
+  type SwapPartialFillParameters,
+} from "../generated";
+import { readClock, transferFeeMintReader } from "../helpers/account_reads";
+import {
+  validateInitializePoolWithDynamicParameters,
+  validatePoolInitializationWithCollectFeeMode,
+} from "../helpers/initialize_pool";
 import {
   deriveLaunchPool,
   deriveOracle,
   derivePool,
-  derivePoolAuthority,
   deriveReserve,
   deriveTickArray,
   deriveTickArrayBitmapExtension,
+} from "../helpers/pda";
+import { withRemainingAccounts } from "../helpers/remaining_accounts";
+import {
   overflowsDefaultTickArrayBitmap,
-  resolveInstructionHooks,
-  tickIndexFromId,
-  readClock,
-  transferFeeMintReader,
-  reserveTransferLegs,
   tickArrayMetas,
-  validateInitializePoolWithDynamicParameters,
-  validatePoolInitializationWithCollectFeeMode,
-} from "../helpers";
-import { getSqrtPriceFromTickId, tickIdFromSqrtPrice } from "../math";
+  tickIndexFromId,
+} from "../helpers/tick_array";
+import {
+  reserveTransferLegs,
+  resolveInstructionHooks,
+} from "../helpers/transfer_hook";
 import {
   assertFeeLimit,
   assertNonZeroU16,
   assertTickIdLimit,
   assertU64,
 } from "../helpers/validation";
+import { getSqrtPriceFromTickId, tickIdFromSqrtPrice } from "../math/tick_math";
 import {
   calculateTransferFeeIncludedAmount,
   quoteExactIn,
@@ -34,37 +60,33 @@ import {
   type QuoteExactInResult,
   type QuotePartialFillResult,
 } from "../quote";
-import type {
-  InitializePoolWithDynamicParameters,
-  SwapExactInParameters,
-  SwapPartialFillParameters,
-} from "../types";
+import type { NullableOptions } from "../types";
 import { DlmmProProgram } from "./program";
 
 export type InitializePoolAccounts = {
-  pool: PublicKey;
-  oracle: PublicKey;
-  reserveX: PublicKey;
-  reserveY: PublicKey;
-  tickArrayBitmapExtension: PublicKey | null;
-  tokenXProgram: PublicKey;
-  tokenYProgram: PublicKey;
-  tokenBadgeX: PublicKey | null;
-  tokenBadgeY: PublicKey | null;
+  pool: Address;
+  oracle: Address;
+  reserveX: Address;
+  reserveY: Address;
+  tickArrayBitmapExtension: Address | null;
+  tokenXProgram: Address;
+  tokenYProgram: Address;
+  tokenBadgeX: Address | null;
+  tokenBadgeY: Address | null;
 };
 
 export type InitializePoolResult = InitializePoolAccounts & {
-  tx: Transaction;
+  instructions: Instruction[];
 };
 
 export type QuoteExactInRequest = {
-  pool: PublicKey;
+  pool: Address;
   /** Input amount before the input mint's transfer fee. */
-  inputAmount: BN;
+  inputAmount: bigint;
   swapForY: boolean;
   hasReferral?: boolean;
   /** The swapping wallet, for the whitelisted-swap bypass pre-activation. */
-  swapper?: PublicKey | null;
+  swapper?: Address | null;
   maxTickArrays?: number;
 };
 
@@ -78,9 +100,9 @@ export type QuotePartialFillRequest = QuoteExactInRequest & {
 
 type QuotedSwapAccounts = {
   /** Tick arrays to pass to the swap instruction, already in traversal order. */
-  tickArrays: PublicKey[];
+  tickArrays: Address[];
   /** Bitmap extension account to pass to the swap instruction, when needed. */
-  tickArrayBitmapExtension: PublicKey | null;
+  tickArrayBitmapExtension: Address | null;
 };
 
 export type QuoteExactInResponse = QuotedSwapAccounts & {
@@ -92,87 +114,106 @@ export type QuotePartialFillResponse = QuotedSwapAccounts & {
 };
 
 export type SwapParams = {
-  pool: PublicKey;
-  tokenXMint: PublicKey;
-  tokenYMint: PublicKey;
+  pool: Address;
+  tokenXMint: Address;
+  tokenYMint: Address;
   /** Defaults to the user's associated token account, created when missing. */
-  userTokenIn?: PublicKey;
+  userTokenIn?: Address;
   /** Defaults to the user's associated token account, created when missing. */
-  userTokenOut?: PublicKey;
-  user: PublicKey;
+  userTokenOut?: Address;
+  user: TransactionSigner;
   swapForY: boolean;
   /** In the program's traversal order — take these from the quote. */
-  tickArrays: PublicKey[];
+  tickArrays: Address[];
   parameters: SwapExactInParameters;
-  tokenXProgram?: PublicKey;
-  tokenYProgram?: PublicKey;
+  tokenXProgram?: Address;
+  tokenYProgram?: Address;
   /** Defaults to the extension when the pool has one. */
-  tickArrayBitmapExtension?: PublicKey | null;
-  referral?: PublicKey | null;
+  tickArrayBitmapExtension?: Address | null;
+  referral?: Address | null;
   transferHookX?: AccountMeta[];
   transferHookY?: AccountMeta[];
   transferHookReferral?: AccountMeta[];
 };
 
 export type SwapPartialFillParams = Omit<SwapParams, "parameters"> & {
-  parameters: SwapPartialFillParameters;
+  parameters: NullableOptions<SwapPartialFillParameters>;
 };
 
 type InitializePoolAccountParams = {
-  tokenXMint: PublicKey;
-  tokenYMint: PublicKey;
-  tokenXProgram?: PublicKey;
-  tokenYProgram?: PublicKey;
-  tokenBadgeX?: PublicKey | null;
-  tokenBadgeY?: PublicKey | null;
-  tickArrayBitmapExtension?: PublicKey | null;
+  tokenXMint: Address;
+  tokenYMint: Address;
+  tokenXProgram?: Address;
+  tokenYProgram?: Address;
+  tokenBadgeX?: Address | null;
+  tokenBadgeY?: Address | null;
+  tickArrayBitmapExtension?: Address | null;
 };
 
 export type InitializePoolWithStaticConfigParams = {
-  config: PublicKey;
-  tokenXMint: PublicKey;
-  tokenYMint: PublicKey;
-  creator: PublicKey;
-  payer: PublicKey;
-  initialSqrtPrice: BN;
-  tokenXProgram?: PublicKey;
-  tokenYProgram?: PublicKey;
-  tokenBadgeX?: PublicKey | null;
-  tokenBadgeY?: PublicKey | null;
-  tickArrayBitmapExtension?: PublicKey | null;
+  config: Address;
+  tokenXMint: Address;
+  tokenYMint: Address;
+  creator: Address;
+  payer: TransactionSigner;
+  /** The authority the config names, when it names one. */
+  poolCreatorAuthority?: TransactionSigner;
+  initialSqrtPrice: bigint;
+  tokenXProgram?: Address;
+  tokenYProgram?: Address;
+  tokenBadgeX?: Address | null;
+  tokenBadgeY?: Address | null;
+  tickArrayBitmapExtension?: Address | null;
 };
 
 export type InitializePoolWithDynamicConfigParams = {
-  config: PublicKey;
-  poolCreatorAuthority: PublicKey;
-  tokenXMint: PublicKey;
-  tokenYMint: PublicKey;
-  creator: PublicKey;
-  payer: PublicKey;
-  parameters: InitializePoolWithDynamicParameters;
-  tokenXProgram?: PublicKey;
-  tokenYProgram?: PublicKey;
-  tokenBadgeX?: PublicKey | null;
-  tokenBadgeY?: PublicKey | null;
-  tickArrayBitmapExtension?: PublicKey | null;
+  config: Address;
+  poolCreatorAuthority: TransactionSigner;
+  tokenXMint: Address;
+  tokenYMint: Address;
+  creator: Address;
+  payer: TransactionSigner;
+  parameters: NullableOptions<InitializePoolWithDynamicParameters>;
+  tokenXProgram?: Address;
+  tokenYProgram?: Address;
+  tokenBadgeX?: Address | null;
+  tokenBadgeY?: Address | null;
+  tickArrayBitmapExtension?: Address | null;
 };
 
 export type InitializeLaunchPoolParams = {
-  tokenXMint: PublicKey;
-  tokenYMint: PublicKey;
-  creator: PublicKey;
-  payer: PublicKey;
-  parameters: InitializePoolWithDynamicParameters;
+  tokenXMint: Address;
+  tokenYMint: Address;
+  creator: Address;
+  payer: TransactionSigner;
+  parameters: NullableOptions<InitializePoolWithDynamicParameters>;
   /** Payer's token X account. Defaults to its associated token account. */
-  userTokenX?: PublicKey;
+  userTokenX?: Address;
   /** Payer's token Y account. Defaults to its associated token account. */
-  userTokenY?: PublicKey;
-  tokenXProgram?: PublicKey;
-  tokenYProgram?: PublicKey;
-  tokenBadgeX?: PublicKey | null;
-  tokenBadgeY?: PublicKey | null;
-  tickArrayBitmapExtension?: PublicKey | null;
+  userTokenY?: Address;
+  tokenXProgram?: Address;
+  tokenYProgram?: Address;
+  tokenBadgeX?: Address | null;
+  tokenBadgeY?: Address | null;
+  tickArrayBitmapExtension?: Address | null;
 };
+
+/** Marks `address` as a signer of `instruction` and attaches `signer` when it is that address's. */
+function withSigner(
+  instruction: Instruction,
+  address: Address,
+  signer?: TransactionSigner,
+): Instruction {
+  const marked = {
+    ...instruction,
+    accounts: instruction.accounts?.map((account) =>
+      account.address === address
+        ? { ...account, role: upgradeRoleToSigner(account.role) }
+        : account,
+    ),
+  };
+  return signer ? addSignersToInstruction([signer], marked) : marked;
+}
 
 export class PoolService extends DlmmProProgram {
   /**
@@ -211,73 +252,89 @@ export class PoolService extends DlmmProProgram {
     };
   }
 
-  /** A non-default authority stored in the config must co-sign the transaction. */
+  /**
+   * A non-default authority stored in the config must co-sign the
+   * transaction: pass its signer as `poolCreatorAuthority`. Without it the
+   * account is still marked as a signer, for a signature added later.
+   */
   async initializePoolWithStaticConfig(
     params: InitializePoolWithStaticConfigParams,
   ): Promise<InitializePoolResult> {
     this.assertDistinctMints(params.tokenXMint, params.tokenYMint);
-    const [staticConfig, tokenPrograms] = await Promise.all([
-      this.state.fetchStaticConfig(params.config),
-      this.tokenPrograms(params),
-    ]);
+    const [staticConfig, tokenPrograms, programAccounts, pool] =
+      await Promise.all([
+        this.state.fetchStaticConfig(params.config),
+        this.tokenPrograms(params),
+        this.programAccounts(),
+        derivePool(
+          params.config,
+          params.tokenXMint,
+          params.tokenYMint,
+          this.programAddress,
+        ),
+      ]);
     validatePoolInitializationWithCollectFeeMode(
       staticConfig.collectFeeMode,
       params.tokenYMint,
       params.tokenBadgeY,
     );
 
-    const pool = derivePool(
-      params.config,
-      params.tokenXMint,
-      params.tokenYMint,
-      this.programId,
-    );
-    const accounts = this.initializePoolAccounts(
+    const accounts = await this.initializePoolAccounts(
       pool,
       params,
       tokenPrograms,
       params.initialSqrtPrice,
       staticConfig.tickSpacing,
     );
-    const poolCreatorAuthority = staticConfig.poolCreatorAuthority;
+    const { poolCreatorAuthority } = staticConfig;
 
-    const ix = await this.program.methods
-      .initializePoolWithStaticConfig(params.initialSqrtPrice)
-      .accountsPartial({
+    const instruction = getInitializePoolWithStaticConfigInstruction(
+      {
+        ...programAccounts,
         ...accounts,
+        tickArrayBitmapExtension:
+          accounts.tickArrayBitmapExtension ?? undefined,
+        tokenBadgeX: accounts.tokenBadgeX ?? undefined,
+        tokenBadgeY: accounts.tokenBadgeY ?? undefined,
         tokenXMint: params.tokenXMint,
         tokenYMint: params.tokenYMint,
         creator: params.creator,
         payer: params.payer,
         config: params.config,
         poolCreatorAuthority,
-      })
-      .instruction();
+        initialSqrtPrice: params.initialSqrtPrice,
+      },
+      { programAddress: this.programAddress },
+    );
 
-    if (!poolCreatorAuthority.equals(PublicKey.default)) {
-      for (const key of ix.keys) {
-        if (key.pubkey.equals(poolCreatorAuthority)) {
-          key.isSigner = true;
-        }
-      }
-    }
-
-    const tx = new Transaction().add(ix);
-    tx.feePayer = params.payer;
-    return { tx, ...accounts };
+    return {
+      instructions: [
+        poolCreatorAuthority === DEFAULT_ADDRESS
+          ? instruction
+          : withSigner(
+              instruction,
+              poolCreatorAuthority,
+              params.poolCreatorAuthority,
+            ),
+      ],
+      ...accounts,
+    };
   }
 
   async initializePoolWithDynamicConfig(
     params: InitializePoolWithDynamicConfigParams,
   ): Promise<InitializePoolResult> {
     this.assertDistinctMints(params.tokenXMint, params.tokenYMint);
-    const [tokenPrograms] = await Promise.all([
+    const [tokenPrograms, programAccounts, pool] = await Promise.all([
       this.tokenPrograms(params),
-      validateInitializePoolWithDynamicParameters(
-        this.connection,
-        params.parameters,
-        this.commitment,
+      this.programAccounts(),
+      derivePool(
+        params.config,
+        params.tokenXMint,
+        params.tokenYMint,
+        this.programAddress,
       ),
+      validateInitializePoolWithDynamicParameters(this.rpc, params.parameters),
     ]);
     validatePoolInitializationWithCollectFeeMode(
       params.parameters.collectFeeMode,
@@ -285,13 +342,7 @@ export class PoolService extends DlmmProProgram {
       params.tokenBadgeY,
     );
 
-    const pool = derivePool(
-      params.config,
-      params.tokenXMint,
-      params.tokenYMint,
-      this.programId,
-    );
-    const accounts = this.initializePoolAccounts(
+    const accounts = await this.initializePoolAccounts(
       pool,
       params,
       tokenPrograms,
@@ -299,34 +350,41 @@ export class PoolService extends DlmmProProgram {
       params.parameters.tickSpacing,
     );
 
-    const tx = await this.program.methods
-      .initializePoolWithDynamicConfig(params.parameters)
-      .accountsPartial({
+    const instruction = getInitializePoolWithDynamicConfigInstruction(
+      {
+        ...programAccounts,
         ...accounts,
+        tickArrayBitmapExtension:
+          accounts.tickArrayBitmapExtension ?? undefined,
+        tokenBadgeX: accounts.tokenBadgeX ?? undefined,
+        tokenBadgeY: accounts.tokenBadgeY ?? undefined,
         tokenXMint: params.tokenXMint,
         tokenYMint: params.tokenYMint,
         creator: params.creator,
         payer: params.payer,
         config: params.config,
         poolCreatorAuthority: params.poolCreatorAuthority,
-      })
-      .transaction();
+        parameters: params.parameters,
+      },
+      { programAddress: this.programAddress },
+    );
 
-    tx.feePayer = params.payer;
-    return { tx, ...accounts };
+    return { instructions: [instruction], ...accounts };
   }
 
   async initializeLaunchPool(
     params: InitializeLaunchPoolParams,
   ): Promise<InitializePoolResult> {
     this.assertDistinctMints(params.tokenXMint, params.tokenYMint);
-    const [tokenPrograms] = await Promise.all([
+    const [tokenPrograms, programAccounts, pool] = await Promise.all([
       this.tokenPrograms(params),
-      validateInitializePoolWithDynamicParameters(
-        this.connection,
-        params.parameters,
-        this.commitment,
+      this.programAccounts(),
+      deriveLaunchPool(
+        params.tokenXMint,
+        params.tokenYMint,
+        this.programAddress,
       ),
+      validateInitializePoolWithDynamicParameters(this.rpc, params.parameters),
     ]);
     validatePoolInitializationWithCollectFeeMode(
       params.parameters.collectFeeMode,
@@ -334,12 +392,7 @@ export class PoolService extends DlmmProProgram {
       params.tokenBadgeY,
     );
 
-    const pool = deriveLaunchPool(
-      params.tokenXMint,
-      params.tokenYMint,
-      this.programId,
-    );
-    const accounts = this.initializePoolAccounts(
+    const accounts = await this.initializePoolAccounts(
       pool,
       params,
       tokenPrograms,
@@ -352,87 +405,95 @@ export class PoolService extends DlmmProProgram {
         mint: params.tokenXMint,
         tokenProgram: accounts.tokenXProgram,
         account: params.userTokenX,
-        wrapAmount: new BN(1),
+        wrapAmount: 1n,
       },
       {
         mint: params.tokenYMint,
         tokenProgram: accounts.tokenYProgram,
         account: params.userTokenY,
-        wrapAmount: new BN(1),
+        wrapAmount: 1n,
       },
     ];
-    const [userTokenX, userTokenY] = this.resolveTokenAccounts(
-      params.payer,
-      tokens,
-    );
-    const { preInstructions, postInstructions } =
-      await this.prepareTokenAccounts({
-        payer: params.payer,
-        owner: params.payer,
-        tokens,
-      });
+    const [[userTokenX, userTokenY], { preInstructions, postInstructions }] =
+      await Promise.all([
+        this.resolveTokenAccounts(params.payer.address, tokens),
+        this.prepareTokenAccounts({
+          payer: params.payer,
+          owner: params.payer,
+          tokens,
+        }),
+      ]);
 
-    const tx = await this.program.methods
-      .initializeLaunchPool(params.parameters)
-      .accountsPartial({
+    const instruction = getInitializeLaunchPoolInstruction(
+      {
+        ...programAccounts,
         ...accounts,
+        tickArrayBitmapExtension:
+          accounts.tickArrayBitmapExtension ?? undefined,
+        tokenBadgeX: accounts.tokenBadgeX ?? undefined,
+        tokenBadgeY: accounts.tokenBadgeY ?? undefined,
         tokenXMint: params.tokenXMint,
         tokenYMint: params.tokenYMint,
         creator: params.creator,
         payer: params.payer,
         userTokenX,
         userTokenY,
-      })
-      .preInstructions(preInstructions)
-      .postInstructions(postInstructions)
-      .transaction();
+        parameters: params.parameters,
+      },
+      { programAddress: this.programAddress },
+    );
 
-    tx.feePayer = params.payer;
-    return { tx, ...accounts };
+    return {
+      instructions: [...preInstructions, instruction, ...postInstructions],
+      ...accounts,
+    };
   }
 
   async initializeTickArray(params: {
-    pool: PublicKey;
+    pool: Address;
     index: number;
-    funder: PublicKey;
-  }): Promise<{ tx: Transaction; tickArray: PublicKey }> {
-    const tickArray = deriveTickArray(
-      params.pool,
-      params.index,
-      this.programId,
-    );
-    const tx = await this.program.methods
-      .initializeTickArray(params.index)
-      .accountsPartial({
+    funder: TransactionSigner;
+  }): Promise<{ instructions: Instruction[]; tickArray: Address }> {
+    const [programAccounts, tickArray] = await Promise.all([
+      this.programAccounts(),
+      deriveTickArray(params.pool, params.index, this.programAddress),
+    ]);
+    const instruction = getInitializeTickArrayInstruction(
+      {
+        ...programAccounts,
         pool: params.pool,
         tickArray,
         funder: params.funder,
-      })
-      .transaction();
+        index: params.index,
+      },
+      { programAddress: this.programAddress },
+    );
 
-    tx.feePayer = params.funder;
-    return { tx, tickArray };
+    return { instructions: [instruction], tickArray };
   }
 
   async initializeTickBitmapExtension(params: {
-    pool: PublicKey;
-    funder: PublicKey;
-  }): Promise<{ tx: Transaction; tickArrayBitmapExtension: PublicKey }> {
-    const tickArrayBitmapExtension = deriveTickArrayBitmapExtension(
-      params.pool,
-      this.programId,
-    );
-    const tx = await this.program.methods
-      .initializeTickBitmapExtension()
-      .accountsPartial({
+    pool: Address;
+    funder: TransactionSigner;
+  }): Promise<{
+    instructions: Instruction[];
+    tickArrayBitmapExtension: Address;
+  }> {
+    const [{ poolAuthority }, tickArrayBitmapExtension] = await Promise.all([
+      this.programAccounts(),
+      deriveTickArrayBitmapExtension(params.pool, this.programAddress),
+    ]);
+    const instruction = getInitializeTickBitmapExtensionInstruction(
+      {
         pool: params.pool,
+        poolAuthority,
         tickArrayBitmapExtension,
         funder: params.funder,
-      })
-      .transaction();
+      },
+      { programAddress: this.programAddress },
+    );
 
-    tx.feePayer = params.funder;
-    return { tx, tickArrayBitmapExtension };
+    return { instructions: [instruction], tickArrayBitmapExtension };
   }
 
   /**
@@ -441,19 +502,25 @@ export class PoolService extends DlmmProProgram {
    * `NotConsumingFullAmountIn`, so pass the tick arrays from a quote whose
    * `amountLeft` is zero.
    */
-  async swap(params: SwapParams): Promise<{ tx: Transaction }> {
+  async swap(params: SwapParams): Promise<{ instructions: Instruction[] }> {
     this.assertSwapAmounts(params.parameters);
     const resolved = await this.resolveSwapAccounts(params);
-    const tx = await this.program.methods
-      .swap(params.parameters, resolved.remainingAccountsInfo)
-      .accountsPartial(resolved.accounts)
-      .remainingAccounts(resolved.remainingAccounts)
-      .preInstructions(resolved.preInstructions)
-      .postInstructions(resolved.postInstructions)
-      .transaction();
+    const instruction = getSwapInstruction(
+      {
+        ...resolved.accounts,
+        parameters: params.parameters,
+        remainingAccountsInfo: resolved.remainingAccountsInfo,
+      },
+      { programAddress: this.programAddress },
+    );
 
-    tx.feePayer = params.user;
-    return { tx };
+    return {
+      instructions: [
+        ...resolved.preInstructions,
+        withRemainingAccounts(instruction, resolved.remainingAccounts),
+        ...resolved.postInstructions,
+      ],
+    };
   }
 
   /**
@@ -466,23 +533,29 @@ export class PoolService extends DlmmProProgram {
    */
   async swapPartialFill(
     params: SwapPartialFillParams,
-  ): Promise<{ tx: Transaction }> {
+  ): Promise<{ instructions: Instruction[] }> {
     const { parameters } = params;
     const { feeLimit } = parameters;
     this.assertSwapAmounts(parameters);
     assertTickIdLimit(parameters.tickIdLimit);
     assertFeeLimit(feeLimit);
     const resolved = await this.resolveSwapAccounts(params);
-    const tx = await this.program.methods
-      .swapPartialFill(parameters, resolved.remainingAccountsInfo)
-      .accountsPartial(resolved.accounts)
-      .remainingAccounts(resolved.remainingAccounts)
-      .preInstructions(resolved.preInstructions)
-      .postInstructions(resolved.postInstructions)
-      .transaction();
+    const instruction = getSwapPartialFillInstruction(
+      {
+        ...resolved.accounts,
+        parameters,
+        remainingAccountsInfo: resolved.remainingAccountsInfo,
+      },
+      { programAddress: this.programAddress },
+    );
 
-    tx.feePayer = params.user;
-    return { tx };
+    return {
+      instructions: [
+        ...resolved.preInstructions,
+        withRemainingAccounts(instruction, resolved.remainingAccounts),
+        ...resolved.postInstructions,
+      ],
+    };
   }
 
   /**
@@ -493,24 +566,31 @@ export class PoolService extends DlmmProProgram {
    * `quotePartialFill` to see where it ends.
    */
   async syncPoolPrice(params: {
-    pool: PublicKey;
-    user: PublicKey;
+    pool: Address;
+    user: TransactionSigner;
     /** In `MIN_TICK_ID..=MAX_TICK_ID`; need not be a multiple of the tick spacing. */
     tickId: number;
-  }): Promise<{ tx: Transaction }> {
+  }): Promise<{ instructions: Instruction[] }> {
     const sqrtPrice = getSqrtPriceFromTickId(params.tickId);
     const { pool, tickArrayBitmapExtension: extensionState } =
       await this.state.fetchPoolAndTickArrayBitmapExtension(params.pool);
     // On that price already, `tickCurrentId` is `tickId - 1` after a move down
     // and `tickId` after a move up. Swapping the same way again leaves the
     // pool as is.
-    const swapForY = pool.sqrtPrice.eq(sqrtPrice)
-      ? pool.tickCurrentId < params.tickId
-      : pool.sqrtPrice.gt(sqrtPrice);
-    const readMint = transferFeeMintReader(this.connection, this.commitment);
-    const [inputMint, { epoch }, resolved] = await Promise.all([
+    const swapForY =
+      pool.sqrtPrice === sqrtPrice
+        ? pool.tickCurrentId < params.tickId
+        : pool.sqrtPrice > sqrtPrice;
+    const readMint = transferFeeMintReader(this.rpc);
+    const [
+      inputMint,
+      { epoch },
+      resolved,
+      { tickArrays },
+      tickArrayBitmapExtension,
+    ] = await Promise.all([
       readMint(swapForY ? pool.tokenXMint : pool.tokenYMint),
-      readClock(this.connection, this.commitment),
+      readClock(this.rpc),
       this.swapAccounts(
         {
           pool: params.pool,
@@ -519,30 +599,32 @@ export class PoolService extends DlmmProProgram {
           user: params.user,
           swapForY,
           // Wrapped SOL has no transfer fee, so a SOL input is the one unit.
-          wrapAmount: new BN(1),
+          wrapAmount: 1n,
           readMint,
         },
         pool,
       ),
+      tickArraysForSwap({
+        pool: params.pool,
+        poolState: pool,
+        extensionState,
+        swapForY,
+        tickIdLimit: params.tickId,
+        programAddress: this.programAddress,
+      }),
+      extensionState
+        ? deriveTickArrayBitmapExtension(params.pool, this.programAddress)
+        : undefined,
     ]);
-    const { tickArrays } = tickArraysForSwap({
-      pool: params.pool,
-      poolState: pool,
-      extensionState,
-      swapForY,
-      tickIdLimit: params.tickId,
-      programId: this.programId,
-    });
-    const tx = await this.program.methods
-      .swapPartialFill(
-        {
+    const instruction = getSwapPartialFillInstruction(
+      {
+        ...resolved.accounts,
+        tickArrayBitmapExtension,
+        parameters: {
           // One unit has to reach the pool after the input mint's transfer fee.
-          inputAmount: calculateTransferFeeIncludedAmount(
-            inputMint,
-            epoch,
-            new BN(1),
-          ).amount,
-          minimumOutputAmount: new BN(0),
+          inputAmount: calculateTransferFeeIncludedAmount(inputMint, epoch, 1n)
+            .amount,
+          minimumOutputAmount: 0n,
           tickIdLimit: params.tickId,
           feeLimit: {
             maxTransferFeeInputMintBps: null,
@@ -550,30 +632,27 @@ export class PoolService extends DlmmProProgram {
             maxTradingFeeNumerator: null,
           },
         },
-        resolved.remainingAccountsInfo,
-      )
-      .accountsPartial({
-        ...resolved.accounts,
-        tickArrayBitmapExtension: extensionState
-          ? deriveTickArrayBitmapExtension(params.pool, this.programId)
-          : null,
-      })
-      .remainingAccounts([
-        ...resolved.remainingAccounts,
-        ...tickArrayMetas(tickArrays),
-      ])
-      .preInstructions(resolved.preInstructions)
-      .postInstructions(resolved.postInstructions)
-      .transaction();
+        remainingAccountsInfo: resolved.remainingAccountsInfo,
+      },
+      { programAddress: this.programAddress },
+    );
 
-    tx.feePayer = params.user;
-    return { tx };
+    return {
+      instructions: [
+        ...resolved.preInstructions,
+        withRemainingAccounts(instruction, [
+          ...resolved.remainingAccounts,
+          ...tickArrayMetas(tickArrays),
+        ]),
+        ...resolved.postInstructions,
+      ],
+    };
   }
 
   private assertSwapAmounts(parameters: SwapExactInParameters): void {
     assertU64(parameters.inputAmount, "inputAmount");
     assertU64(parameters.minimumOutputAmount, "minimumOutputAmount");
-    if (parameters.inputAmount.isZero()) {
+    if (parameters.inputAmount === 0n) {
       throw PoolError.amountIsZero();
     }
   }
@@ -589,10 +668,17 @@ export class PoolService extends DlmmProProgram {
         params.transferHookReferral,
       ),
     ]);
-    const resolved = await this.swapAccounts(
-      { ...params, wrapAmount: params.parameters.inputAmount, referralHook },
-      pool,
-    );
+    const [resolved, tickArrayBitmapExtension] = await Promise.all([
+      this.swapAccounts(
+        { ...params, wrapAmount: params.parameters.inputAmount, referralHook },
+        pool,
+      ),
+      params.tickArrayBitmapExtension !== undefined
+        ? params.tickArrayBitmapExtension
+        : pool.isBitmapExtensionInitialized === 1
+          ? deriveTickArrayBitmapExtension(params.pool, this.programAddress)
+          : null,
+    ]);
     return {
       ...resolved,
       remainingAccounts: [
@@ -601,63 +687,64 @@ export class PoolService extends DlmmProProgram {
       ],
       accounts: {
         ...resolved.accounts,
-        tickArrayBitmapExtension:
-          params.tickArrayBitmapExtension !== undefined
-            ? params.tickArrayBitmapExtension
-            : pool.isBitmapExtensionInitialized === 1
-              ? deriveTickArrayBitmapExtension(params.pool, this.programId)
-              : null,
+        tickArrayBitmapExtension: tickArrayBitmapExtension ?? undefined,
       },
     };
   }
 
   async increaseOracleLength(params: {
-    pool: PublicKey;
-    payer: PublicKey;
+    pool: Address;
+    payer: TransactionSigner;
     lengthToAdd: number;
-  }): Promise<{ tx: Transaction; oracle: PublicKey }> {
+  }): Promise<{ instructions: Instruction[]; oracle: Address }> {
     assertNonZeroU16(params.lengthToAdd, "lengthToAdd");
 
-    const oracle = deriveOracle(params.pool, this.programId);
-    const tx = await this.program.methods
-      .increaseOracleLength(params.lengthToAdd)
-      .accountsPartial({
+    const [programAccounts, oracle] = await Promise.all([
+      this.programAccounts(),
+      deriveOracle(params.pool, this.programAddress),
+    ]);
+    const instruction = getIncreaseOracleLengthInstruction(
+      {
+        ...programAccounts,
         oracle,
         payer: params.payer,
-      })
-      .transaction();
+        lengthToAdd: params.lengthToAdd,
+      },
+      { programAddress: this.programAddress },
+    );
 
-    tx.feePayer = params.payer;
-    return { tx, oracle };
+    return { instructions: [instruction], oracle };
   }
 
   async claimPartnerFee(params: {
-    pool: PublicKey;
-    tokenXMint: PublicKey;
-    tokenYMint: PublicKey;
+    pool: Address;
+    tokenXMint: Address;
+    tokenYMint: Address;
     /** Defaults to the signer's associated token account, created when missing. */
-    receiverTokenX?: PublicKey;
+    receiverTokenX?: Address;
     /** Defaults to the signer's associated token account, created when missing. */
-    receiverTokenY?: PublicKey;
-    signer: PublicKey;
-    maxAmountX: BN;
-    maxAmountY: BN;
+    receiverTokenY?: Address;
+    signer: TransactionSigner;
+    maxAmountX: bigint;
+    maxAmountY: bigint;
     /** Minimum token X to receive after transfer fees; defaults to no minimum. */
-    minAmountX?: BN;
+    minAmountX?: bigint;
     /** Minimum token Y to receive after transfer fees; defaults to no minimum. */
-    minAmountY?: BN;
-    tokenXProgram?: PublicKey;
-    tokenYProgram?: PublicKey;
+    minAmountY?: bigint;
+    tokenXProgram?: Address;
+    tokenYProgram?: Address;
     transferHookX?: AccountMeta[];
     transferHookY?: AccountMeta[];
-  }): Promise<{ tx: Transaction }> {
+  }): Promise<{ instructions: Instruction[] }> {
     assertU64(params.maxAmountX, "maxAmountX");
     assertU64(params.maxAmountY, "maxAmountY");
-    const minAmountX = params.minAmountX ?? new BN(0);
-    const minAmountY = params.minAmountY ?? new BN(0);
+    const minAmountX = params.minAmountX ?? 0n;
+    const minAmountY = params.minAmountY ?? 0n;
     assertU64(minAmountX, "minAmountX");
     assertU64(minAmountY, "minAmountY");
-    const [tokenXProgram, tokenYProgram] = await this.tokenPrograms(params);
+    const [[tokenXProgram, tokenYProgram], programAccounts] = await Promise.all(
+      [this.tokenPrograms(params), this.programAccounts()],
+    );
     const tokens = [
       {
         mint: params.tokenXMint,
@@ -670,20 +757,20 @@ export class PoolService extends DlmmProProgram {
         account: params.receiverTokenY,
       },
     ];
-    const [receiverTokenX, receiverTokenY] = this.resolveTokenAccounts(
-      params.signer,
+    const [receiverTokenX, receiverTokenY] = await this.resolveTokenAccounts(
+      params.signer.address,
       tokens,
     );
     const { reserveX, reserveY, transferHookX, transferHookY } =
-      reserveTransferLegs({
+      await reserveTransferLegs({
         pool: params.pool,
         tokenXMint: params.tokenXMint,
         tokenYMint: params.tokenYMint,
         userTokenX: receiverTokenX,
         userTokenY: receiverTokenY,
-        authority: derivePoolAuthority(this.programId),
+        authority: programAccounts.poolAuthority,
         deposit: false,
-        programId: this.programId,
+        programAddress: this.programAddress,
       });
     const [{ preInstructions, postInstructions }, hooks] = await Promise.all([
       this.prepareTokenAccounts({
@@ -691,23 +778,15 @@ export class PoolService extends DlmmProProgram {
         owner: params.signer,
         tokens,
       }),
-      resolveInstructionHooks(this.connection, this.commitment, {
+      resolveInstructionHooks(this.rpc, {
         transferHookX: { metas: params.transferHookX, leg: transferHookX },
         transferHookY: { metas: params.transferHookY, leg: transferHookY },
       }),
     ]);
 
-    const tx = await this.program.methods
-      .claimPartnerFee(
-        {
-          maxAmountX: params.maxAmountX,
-          maxAmountY: params.maxAmountY,
-          minAmountX,
-          minAmountY,
-        },
-        hooks.remainingAccountsInfo,
-      )
-      .accountsPartial({
+    const instruction = getClaimPartnerFeeInstruction(
+      {
+        ...programAccounts,
         pool: params.pool,
         reserveX,
         reserveY,
@@ -718,47 +797,62 @@ export class PoolService extends DlmmProProgram {
         signer: params.signer,
         tokenXProgram,
         tokenYProgram,
-      })
-      .remainingAccounts(hooks.remainingAccounts)
-      .preInstructions(preInstructions)
-      .postInstructions(postInstructions)
-      .transaction();
+        parameters: {
+          maxAmountX: params.maxAmountX,
+          maxAmountY: params.maxAmountY,
+          minAmountX,
+          minAmountY,
+        },
+        remainingAccountsInfo: hooks.remainingAccountsInfo,
+      },
+      { programAddress: this.programAddress },
+    );
 
-    tx.feePayer = params.signer;
-    return { tx };
+    return {
+      instructions: [
+        ...preInstructions,
+        withRemainingAccounts(instruction, hooks.remainingAccounts),
+        ...postInstructions,
+      ],
+    };
   }
 
-  private assertDistinctMints(tokenXMint: PublicKey, tokenYMint: PublicKey) {
-    if (tokenXMint.equals(tokenYMint)) {
+  private assertDistinctMints(tokenXMint: Address, tokenYMint: Address) {
+    if (tokenXMint === tokenYMint) {
       throw PoolError.invalidParameters(
         "tokenXMint and tokenYMint must differ",
       );
     }
   }
 
-  private initializePoolAccounts(
-    pool: PublicKey,
+  private async initializePoolAccounts(
+    pool: Address,
     params: InitializePoolAccountParams,
-    [tokenXProgram, tokenYProgram]: [PublicKey, PublicKey],
-    initialSqrtPrice: BN,
+    [tokenXProgram, tokenYProgram]: [Address, Address],
+    initialSqrtPrice: bigint,
     tickSpacing: number,
-  ): InitializePoolAccounts {
+  ): Promise<InitializePoolAccounts> {
     // Required when the initial tick sits outside the pool's inline bitmap.
     const initialTickIndex = tickIndexFromId(
       tickIdFromSqrtPrice(initialSqrtPrice),
       tickSpacing,
     );
-    const tickArrayBitmapExtension =
-      params.tickArrayBitmapExtension ??
-      (overflowsDefaultTickArrayBitmap(initialTickIndex)
-        ? deriveTickArrayBitmapExtension(pool, this.programId)
-        : null);
+    const [oracle, reserveX, reserveY, tickArrayBitmapExtension] =
+      await Promise.all([
+        deriveOracle(pool, this.programAddress),
+        deriveReserve(params.tokenXMint, pool, this.programAddress),
+        deriveReserve(params.tokenYMint, pool, this.programAddress),
+        params.tickArrayBitmapExtension ??
+          (overflowsDefaultTickArrayBitmap(initialTickIndex)
+            ? deriveTickArrayBitmapExtension(pool, this.programAddress)
+            : null),
+      ]);
 
     return {
       pool,
-      oracle: deriveOracle(pool, this.programId),
-      reserveX: deriveReserve(params.tokenXMint, pool, this.programId),
-      reserveY: deriveReserve(params.tokenYMint, pool, this.programId),
+      oracle,
+      reserveX,
+      reserveY,
       tickArrayBitmapExtension,
       tokenXProgram,
       tokenYProgram,
@@ -768,11 +862,11 @@ export class PoolService extends DlmmProProgram {
   }
 
   private tokenPrograms(params: {
-    tokenXMint: PublicKey;
-    tokenYMint: PublicKey;
-    tokenXProgram?: PublicKey;
-    tokenYProgram?: PublicKey;
-  }): Promise<[PublicKey, PublicKey]> {
+    tokenXMint: Address;
+    tokenYMint: Address;
+    tokenXProgram?: Address;
+    tokenYProgram?: Address;
+  }): Promise<[Address, Address]> {
     return Promise.all([
       this.tokenProgramFor(params.tokenXMint, params.tokenXProgram),
       this.tokenProgramFor(params.tokenYMint, params.tokenYProgram),

@@ -1,44 +1,43 @@
-import { PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
-import { MAX_BASIS_POINT, MAX_TICK_ID } from "../constants";
+import { DEFAULT_ADDRESS, MAX_BASIS_POINT, MAX_TICK_ID } from "../constants";
 import { PoolError } from "../errors";
-import { encodePodU64, toPodBuffer } from "../helpers/pod";
+import type { PoolActivationInfoParameters } from "../generated";
+import { decodePodUint, encodePodU64, toPodBytes } from "../helpers/pod";
 import { assertZeroPadding } from "../helpers/validation";
 import { alignTickDown } from "../helpers/tick_array";
 import { getSqrtPriceFromTickId } from "../math/tick_math";
 import { mulDivU192 } from "../math/safe_math";
-import { ActivationMode, type PoolActivationInfoParameters } from "../types";
+import { ActivationMode } from "../types";
 import type { ActivationInitializeContext } from ".";
 
 export type PodAlignedActivationBondingCurve = {
   activationMode: number;
   isReachTarget: number;
-  padding: number[];
-  targetIncreaseBps: BN;
+  padding: Uint8Array;
+  targetIncreaseBps: bigint;
 };
 
 export function decodePodAlignedActivationBondingCurve(
   info: PoolActivationInfoParameters,
 ): PodAlignedActivationBondingCurve {
-  const data = toPodBuffer(info.data, 15);
+  const data = toPodBytes(info.data, 15);
   return {
     activationMode: info.activationMode,
-    isReachTarget: data.readUInt8(0),
-    padding: [...data.subarray(1, 7)],
-    targetIncreaseBps: new BN(data.subarray(7, 15), "le"),
+    isReachTarget: data[0],
+    padding: data.slice(1, 7),
+    targetIncreaseBps: decodePodUint(data.subarray(7, 15)),
   };
 }
 
 export type BondingCurveActivationParams = {
-  targetIncreaseBps: BN | number;
+  targetIncreaseBps: bigint | number;
 };
 
 export function encodeBondingCurveActivationData(
   params: BondingCurveActivationParams,
-): number[] {
-  const buf = Buffer.alloc(15);
+): Uint8Array {
+  const buf = new Uint8Array(15);
   buf.set(encodePodU64(params.targetIncreaseBps, "targetIncreaseBps"), 7);
-  return Array.from(buf);
+  return buf;
 }
 
 export class ActivationBondingCurveHandler {
@@ -67,12 +66,12 @@ export class ActivationBondingCurveHandler {
     assertZeroPadding(this.inner.padding);
     // Without a whitelisted depositor the pool can never be seeded, so it can
     // never reach the target price that opens up public deposits.
-    if (whitelistedAddLiquidity.equals(PublicKey.default)) {
+    if (whitelistedAddLiquidity === DEFAULT_ADDRESS) {
       throw PoolError.invalidParameters(
         "whitelistedAddLiquidity must not be the default public key",
       );
     }
-    if (this.inner.targetIncreaseBps.lten(MAX_BASIS_POINT)) {
+    if (this.inner.targetIncreaseBps <= BigInt(MAX_BASIS_POINT)) {
       throw PoolError.invalidParameters(
         "targetIncreaseBps must be above MAX_BASIS_POINT",
       );
@@ -81,25 +80,25 @@ export class ActivationBondingCurveHandler {
     const target = mulDivU192(
       initSqrtPrice,
       this.inner.targetIncreaseBps,
-      new BN(MAX_BASIS_POINT),
+      BigInt(MAX_BASIS_POINT),
     );
     const alignedMaxTickId = alignTickDown(MAX_TICK_ID, tickSpacing);
-    if (target.gt(getSqrtPriceFromTickId(alignedMaxTickId))) {
+    if (target > getSqrtPriceFromTickId(alignedMaxTickId)) {
       throw PoolError.invalidParameters(
         "initSqrtPrice * targetIncreaseBps must not exceed the aligned max tick price",
       );
     }
   }
 
-  canSwap(_currentPoint: BN): boolean {
+  canSwap(_currentPoint: bigint): boolean {
     return true;
   }
 
-  canAddLiquidity(_currentPoint: BN): boolean {
+  canAddLiquidity(_currentPoint: bigint): boolean {
     return this.inner.isReachTarget === 1;
   }
 
-  canRemoveLiquidity(_currentPoint: BN): boolean {
+  canRemoveLiquidity(_currentPoint: bigint): boolean {
     return this.inner.isReachTarget === 1;
   }
 }

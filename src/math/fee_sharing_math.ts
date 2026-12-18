@@ -1,4 +1,3 @@
-import BN from "bn.js";
 import { FEE_DENOMINATOR, MAX_BASIS_POINT } from "../constants";
 import { Rounding } from "../types";
 import {
@@ -22,41 +21,41 @@ export type FeeSetting = {
 };
 
 type SplitFees = {
-  mmFee: BN;
-  limitOrderFee: BN;
-  protocolFeeOnLimitOrderFee: BN;
-  protocolFeeOnMmFee: BN;
+  mmFee: bigint;
+  limitOrderFee: bigint;
+  protocolFeeOnLimitOrderFee: bigint;
+  protocolFeeOnMmFee: bigint;
 };
 
 export type FilledAmountResult = {
-  amountIn: BN;
-  amountLeft: BN;
-  outAmount: BN;
-  mmAmountIn: BN;
-  mmAmountOut: BN;
-  processedOrderAmountOut: BN;
-  openOrderAmountOut: BN;
-  nextSqrtPrice: BN;
+  amountIn: bigint;
+  amountLeft: bigint;
+  outAmount: bigint;
+  mmAmountIn: bigint;
+  mmAmountOut: bigint;
+  processedOrderAmountOut: bigint;
+  openOrderAmountOut: bigint;
+  nextSqrtPrice: bigint;
 };
 
 function hasLimitOrderOut(filledAmountResult: FilledAmountResult): boolean {
   return (
-    !filledAmountResult.processedOrderAmountOut.isZero() ||
-    !filledAmountResult.openOrderAmountOut.isZero()
+    filledAmountResult.processedOrderAmountOut !== 0n ||
+    filledAmountResult.openOrderAmountOut !== 0n
   );
 }
 
 export function calculateSharedAmounts(
-  amount: BN,
-  numerator: BN,
-  denominator: BN,
+  amount: bigint,
+  numerator: bigint,
+  denominator: bigint,
   rounding: Rounding,
-): [BN, BN] {
-  if (numerator.isZero()) {
-    return [new BN(0), amount];
+): [bigint, bigint] {
+  if (numerator === 0n) {
+    return [0n, amount];
   }
-  if (amount.isZero()) {
-    return [new BN(0), new BN(0)];
+  if (amount === 0n) {
+    return [0n, 0n];
   }
 
   const prod = safeMul(amount, numerator, U128_MAX);
@@ -71,9 +70,9 @@ export function calculateSharedAmounts(
 }
 
 export function getExcludedFeeAmount(
-  tradeFeeNumerator: BN,
-  includedFeeAmount: BN,
-): [BN, BN] {
+  tradeFeeNumerator: bigint,
+  includedFeeAmount: bigint,
+): [bigint, bigint] {
   const prod = safeMul(includedFeeAmount, tradeFeeNumerator, U128_MAX);
   const tradingFee = tryCastU64(divCeil(prod, FEE_DENOMINATOR));
   const excludedFeeAmount = safeSub(includedFeeAmount, tradingFee, U64_MAX);
@@ -81,9 +80,9 @@ export function getExcludedFeeAmount(
 }
 
 export function getIncludedFeeAmount(
-  tradeFeeNumerator: BN,
-  excludedFeeAmount: BN,
-): [BN, BN] {
+  tradeFeeNumerator: bigint,
+  excludedFeeAmount: bigint,
+): [bigint, bigint] {
   const includedFeeAmount = tryCastU64(
     divCeil(
       safeMul(excludedFeeAmount, FEE_DENOMINATOR, U128_MAX),
@@ -95,7 +94,7 @@ export function getIncludedFeeAmount(
 }
 
 export function splitFees(
-  tradingFee: BN,
+  tradingFee: bigint,
   feeSetting: FeeSetting,
   filledAmountResult: FilledAmountResult,
 ): SplitFees {
@@ -105,11 +104,11 @@ export function splitFees(
 
   // A fee numerator high enough to consume the whole input leaves no filled
   // amount to share against, so the protocol takes the fee outright.
-  if (totalShare.isZero()) {
+  if (totalShare === 0n) {
     return {
-      mmFee: new BN(0),
-      limitOrderFee: new BN(0),
-      protocolFeeOnLimitOrderFee: new BN(0),
+      mmFee: 0n,
+      limitOrderFee: 0n,
+      protocolFeeOnLimitOrderFee: 0n,
       protocolFeeOnMmFee: tradingFee,
     };
   }
@@ -123,8 +122,8 @@ export function splitFees(
 
   const [protocolFeeOnMmFee, mmFee] = calculateSharedAmounts(
     totalMmFee,
-    new BN(feeSetting.mmProtocolFeeBps),
-    new BN(MAX_BASIS_POINT),
+    BigInt(feeSetting.mmProtocolFeeBps),
+    BigInt(MAX_BASIS_POINT),
     Rounding.Down,
   );
 
@@ -135,11 +134,11 @@ export function splitFees(
   )
     ? calculateSharedAmounts(
         totalLimitOrderFee,
-        new BN(feeSetting.limitOrderProtocolFeeBps),
-        new BN(MAX_BASIS_POINT),
+        BigInt(feeSetting.limitOrderProtocolFeeBps),
+        BigInt(MAX_BASIS_POINT),
         Rounding.Down,
       )
-    : [totalLimitOrderFee, new BN(0)];
+    : [totalLimitOrderFee, 0n];
 
   return {
     mmFee,

@@ -1,15 +1,15 @@
-import type BN from "bn.js";
+import type { ReadonlyUint8Array } from "@solana/kit";
 import { MAX_FEE_NUMERATOR, MIN_FEE_NUMERATOR } from "../constants";
 import { PoolError } from "../errors";
 import { assertZeroPadding } from "../helpers/validation";
 
 export function validateFeeBounds(
-  minFeeNumerator: BN,
-  maxFeeNumerator: BN,
+  minFeeNumerator: bigint,
+  maxFeeNumerator: bigint,
 ): void {
   if (
-    minFeeNumerator.lt(MIN_FEE_NUMERATOR) ||
-    maxFeeNumerator.gt(MAX_FEE_NUMERATOR)
+    minFeeNumerator < MIN_FEE_NUMERATOR ||
+    maxFeeNumerator > MAX_FEE_NUMERATOR
   ) {
     throw PoolError.invalidParameters(
       "fee numerators must be in MIN_FEE_NUMERATOR..=MAX_FEE_NUMERATOR",
@@ -18,11 +18,11 @@ export function validateFeeBounds(
 }
 
 export function validateSchedulerFields(inner: {
-  reductionFactor: BN;
+  reductionFactor: bigint;
   numberOfPeriod: number;
-  padding: number[];
+  padding: ReadonlyUint8Array;
 }): void {
-  if (inner.reductionFactor.isZero()) {
+  if (inner.reductionFactor === 0n) {
     throw PoolError.invalidParameters("reductionFactor must be non-zero");
   }
   if (inner.numberOfPeriod === 0) {

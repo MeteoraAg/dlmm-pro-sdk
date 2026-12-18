@@ -1,5 +1,5 @@
-import type { Mint } from "@solana/spl-token";
-import BN from "bn.js";
+import type { Account } from "@solana/kit";
+import type { Mint } from "@solana-program/token-2022";
 import Decimal from "decimal.js";
 import {
   MAX_LIQUIDITY_WEIGHT,
@@ -7,6 +7,7 @@ import {
   POSITION_MAX_RANGE,
 } from "../constants";
 import { PoolError, PoolErrorCode } from "../errors";
+import type { AddLiquidityByWeightParameters, TickRange } from "../generated";
 import {
   getLiquidityFromAmountX,
   getLiquidityFromAmountY,
@@ -19,15 +20,20 @@ import {
 } from "../helpers/liquidity";
 import { isUsableTickId, validateTickRanges } from "../helpers/tick_array";
 import { assertTickSpacing, isIntegerIn } from "../helpers/validation";
-import { I128_MAX, U64_MAX, U128_MAX, safeMul } from "../math/safe_math";
+import {
+  I128_MAX,
+  U64_MAX,
+  U128_MAX,
+  minBigInt,
+  safeMul,
+} from "../math/safe_math";
 import { getSqrtPriceFromTickId } from "../math/tick_math";
 import { transferFeeIncludedAmountWithinU64 } from "../quote/transfer_fee";
 import {
   LiquidityLayout,
   LiquiditySide,
   StrategyType,
-  type AddLiquidityByWeightParameters,
-  type TickRange,
+  type NullableOptions,
 } from "../types";
 import { stackWeightLevels } from "./layers";
 import {
@@ -61,12 +67,12 @@ export type LiquidityShape = {
 export type LiquidityAmounts = {
   tickId: number;
   tickUpperId: number;
-  liquidity: BN;
-  amountX: BN;
-  amountY: BN;
+  liquidity: bigint;
+  amountX: bigint;
+  amountY: bigint;
 };
 
-function q64ToDecimal(value: BN): Decimal {
+function q64ToDecimal(value: bigint): Decimal {
   return new Decimal(value.toString()).div(new Decimal(2).pow(64));
 }
 
@@ -158,15 +164,15 @@ export function encodeAddLiquidityByWeight(args: {
    * starting at zero.
    */
   positionIndexes?: number[];
-  maxAmountX: BN;
-  maxAmountY: BN;
-  multiplier: BN;
+  maxAmountX: bigint;
+  maxAmountY: bigint;
+  multiplier: bigint;
   /**
    * Position layout version the caller expects, guarding against a delegate
    * reordering the position ranges in between; defaults to no check.
    */
   expectedLayoutVersion?: number;
-}): AddLiquidityByWeightParameters {
+}): NullableOptions<AddLiquidityByWeightParameters> {
   if (args.ranges.length === 0 || args.ranges.length > POSITION_MAX_RANGE) {
     throw PoolError.invalidParameters(
       "ranges must have 1..=POSITION_MAX_RANGE entries",
@@ -199,7 +205,7 @@ export function encodeAddLiquidityByWeight(args: {
     expectedLayoutVersion: args.expectedLayoutVersion ?? null,
     bitmap,
     multiplier: args.multiplier,
-    liquidities: Buffer.from(weights),
+    liquidities: Uint8Array.from(weights),
   };
   validateAddLiquidityByWeightParameters(parameters);
   return parameters;
@@ -208,13 +214,13 @@ export function encodeAddLiquidityByWeight(args: {
 export function amountsFromShape(args: {
   ranges: LiquidityRange[];
   currentTickId: number;
-  currentSqrtPrice: BN;
-  multiplier: BN;
+  currentSqrtPrice: bigint;
+  multiplier: bigint;
 }): LiquidityAmounts[] {
   return args.ranges.map((range) => {
     // convert_to_liquidity_delta rejects liquidity above i128::MAX.
-    const liquidity = safeMul(args.multiplier, new BN(range.weight), U128_MAX);
-    if (liquidity.gt(I128_MAX)) {
+    const liquidity = safeMul(args.multiplier, BigInt(range.weight), U128_MAX);
+    if (liquidity > I128_MAX) {
       throw PoolError.liquidityIsTooHigh();
     }
     const amounts = getAmountsFromLiquidity({
@@ -244,16 +250,16 @@ export function multiplierFromAmounts(args: {
   ranges: LiquidityRange[];
   tickSpacing: number;
   currentTickId: number;
-  currentSqrtPrice: BN;
-  amountX: BN;
-  amountY: BN;
-  mintX: Mint | null;
-  mintY: Mint | null;
+  currentSqrtPrice: bigint;
+  amountX: bigint;
+  amountY: bigint;
+  mintX: Account<Mint> | null;
+  mintY: Account<Mint> | null;
   epoch: bigint;
-}): BN {
+}): bigint {
   assertTickSpacing(args.tickSpacing);
   validateTickRanges(args.ranges, args.tickSpacing);
-  if (args.amountX.isNeg() || args.amountY.isNeg()) {
+  if (args.amountX < 0n || args.amountY < 0n) {
     throw PoolError.invalidParameters(
       "amountX and amountY must not be negative",
     );
@@ -262,7 +268,7 @@ export function multiplierFromAmounts(args: {
   // liquidity_gross per tick is capped on-chain at u128::MAX / tick_count
   // (get_max_gross_liquidity_per_tick)
   const tickCount = 2 * Math.trunc(MAX_TICK_ID / args.tickSpacing) + 1;
-  const maxGrossLiquidityPerTick = U128_MAX.divn(tickCount);
+  const maxGrossLiquidityPerTick = U128_MAX / BigInt(tickCount);
   const tickGrossWeights = new Map<number, number>();
 
   let upperBound = I128_MAX;
@@ -278,8 +284,8 @@ export function multiplierFromAmounts(args: {
         (tickGrossWeights.get(tickId) ?? 0) + range.weight,
       );
     }
-    const weight = new BN(range.weight);
-    upperBound = BN.min(upperBound, I128_MAX.div(weight));
+    const weight = BigInt(range.weight);
+    upperBound = minBigInt(upperBound, I128_MAX / weight);
 
     const sqrtPriceLower = getSqrtPriceFromTickId(range.tickLowerId);
     const sqrtPriceUpper = getSqrtPriceFromTickId(range.tickUpperId);
@@ -293,7 +299,7 @@ export function multiplierFromAmounts(args: {
         args.amountX,
       );
       if (liquidityX !== null) {
-        upperBound = BN.min(upperBound, liquidityX.div(weight));
+        upperBound = minBigInt(upperBound, liquidityX / weight);
       }
     }
     if (args.currentTickId >= range.tickLowerId) {
@@ -305,29 +311,32 @@ export function multiplierFromAmounts(args: {
         args.amountY,
       );
       if (liquidityY !== null) {
-        upperBound = BN.min(upperBound, liquidityY.div(weight));
+        upperBound = minBigInt(upperBound, liquidityY / weight);
       }
     }
   }
 
   for (const grossWeight of tickGrossWeights.values()) {
-    upperBound = BN.min(upperBound, maxGrossLiquidityPerTick.divn(grossWeight));
+    upperBound = minBigInt(
+      upperBound,
+      maxGrossLiquidityPerTick / BigInt(grossWeight),
+    );
   }
 
-  const fits = (multiplier: BN): boolean => {
-    let totalX = new BN(0);
-    let totalY = new BN(0);
+  const fits = (multiplier: bigint): boolean => {
+    let totalX = 0n;
+    let totalY = 0n;
     for (const item of amountsFromShape({
       ranges: args.ranges,
       currentTickId: args.currentTickId,
       currentSqrtPrice: args.currentSqrtPrice,
       multiplier,
     })) {
-      totalX = totalX.add(item.amountX);
-      totalY = totalY.add(item.amountY);
+      totalX = totalX + item.amountX;
+      totalY = totalY + item.amountY;
     }
     // add_liquidity sums the deposits, and adds their transfer fees, in u64.
-    if (totalX.gt(U64_MAX) || totalY.gt(U64_MAX)) {
+    if (totalX > U64_MAX || totalY > U64_MAX) {
       return false;
     }
     const requiredX = transferFeeIncludedAmountWithinU64(
@@ -343,23 +352,23 @@ export function multiplierFromAmounts(args: {
     return (
       requiredX !== null &&
       requiredY !== null &&
-      requiredX.amount.lte(args.amountX) &&
-      requiredY.amount.lte(args.amountY)
+      requiredX.amount <= args.amountX &&
+      requiredY.amount <= args.amountY
     );
   };
 
-  let low = new BN(0);
+  let low = 0n;
   let high = upperBound;
-  while (low.lt(high)) {
-    const mid = low.add(high.sub(low).addn(1).shrn(1));
+  while (low < high) {
+    const mid = low + ((high - low + 1n) >> 1n);
     if (fits(mid)) {
       low = mid;
     } else {
-      high = mid.subn(1);
+      high = mid - 1n;
     }
   }
 
-  if (low.isZero()) {
+  if (low === 0n) {
     throw PoolError.invalidParameters(
       "amountX and amountY must fund non-zero liquidity",
     );

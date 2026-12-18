@@ -1,15 +1,13 @@
+import { generateKeyPairSigner, lamports } from "@solana/kit";
 import {
-  ExtensionType,
-  ExtraAccountMetaAccountDataLayout,
-  ExtraAccountMetaLayout,
-  getExtraAccountMetaAddress,
-} from "@solana/spl-token";
-import { PublicKey } from "@solana/web3.js";
+  findExtraAccountMetaListPda,
+  getExtraAccountMetasEncoder,
+} from "@solana-program/token-2022";
 import { describe, expect, it } from "vitest";
 import { getExtraAccountMetasForTransferHook } from "../src";
 import {
   createAndFundWallet,
-  createSvmConnection,
+  createSvmRpc,
   createToken,
   createToken2022Mint,
   initializeSVM,
@@ -18,65 +16,62 @@ import {
 describe("transfer hook metas", () => {
   it("returns no metas for a mint without a hook", async () => {
     const svm = initializeSVM();
-    const connection = createSvmConnection(svm);
-    const payer = createAndFundWallet(svm);
-    const metas = await getExtraAccountMetasForTransferHook(connection, {
-      mint: createToken(svm, payer),
-      source: payer.publicKey,
-      destination: payer.publicKey,
-      authority: payer.publicKey,
+    const rpc = createSvmRpc(svm);
+    const payer = await createAndFundWallet(svm);
+    const metas = await getExtraAccountMetasForTransferHook(rpc, {
+      mint: await createToken(svm, payer),
+      source: payer.address,
+      destination: payer.address,
+      authority: payer.address,
     });
     expect(metas).toEqual([]);
   });
 
   it("resolves a hook mint's extra account metas", async () => {
     const svm = initializeSVM();
-    const connection = createSvmConnection(svm);
-    const payer = createAndFundWallet(svm);
-    const hookProgram = PublicKey.unique();
-    const mint = createToken2022Mint(svm, payer, [
-      { type: ExtensionType.TransferHook, programId: hookProgram },
+    const rpc = createSvmRpc(svm);
+    const payer = await createAndFundWallet(svm);
+    const hookProgram = (await generateKeyPairSigner()).address;
+    const mint = await createToken2022Mint(svm, payer, [
+      { type: "TransferHook", programAddress: hookProgram },
     ]);
-    const extraAccount = PublicKey.unique();
-    const validation = getExtraAccountMetaAddress(mint, hookProgram);
-    // A u32 count and one meta, after the u64 discriminator and u32 length.
-    const length = 4 + ExtraAccountMetaLayout.span;
-    const data = Buffer.alloc(8 + 4 + length);
-    ExtraAccountMetaAccountDataLayout.encode(
-      {
-        instructionDiscriminator: 0n,
-        length,
-        extraAccountsList: {
-          count: 1,
-          extraAccounts: [
-            {
-              discriminator: 0,
-              addressConfig: extraAccount.toBuffer(),
-              isSigner: false,
-              isWritable: false,
-            },
-          ],
-        },
-      },
-      data,
+    const extraAccount = (await generateKeyPairSigner()).address;
+    const [validation] = await findExtraAccountMetaListPda(
+      { mint },
+      { programAddress: hookProgram },
     );
-    svm.setAccount(validation, {
-      lamports: Number(svm.minimumBalanceForRentExemption(BigInt(data.length))),
+    // A u32 count and one meta, after the u64 discriminator and u32 length.
+    const data = new Uint8Array(
+      getExtraAccountMetasEncoder().encode([
+        {
+          config: { __kind: "Literal", address: extraAccount },
+          isSigner: false,
+          isWritable: false,
+        },
+      ]),
+    );
+    new DataView(data.buffer).setUint32(8, data.length - (8 + 4), true);
+    svm.setAccount({
+      address: validation,
       data,
-      owner: hookProgram,
       executable: false,
+      lamports: lamports(
+        svm.minimumBalanceForRentExemption(BigInt(data.length)),
+      ),
+      programAddress: hookProgram,
+      space: BigInt(data.length),
     });
 
-    const metas = await getExtraAccountMetasForTransferHook(connection, {
+    const metas = await getExtraAccountMetasForTransferHook(rpc, {
       mint,
-      source: payer.publicKey,
-      destination: payer.publicKey,
-      authority: payer.publicKey,
+      source: payer.address,
+      destination: payer.address,
+      authority: payer.address,
     });
-    expect(metas.map((meta) => meta.pubkey.toBase58())).toEqual([
-      extraAccount.toBase58(),
-      hookProgram.toBase58(),
-      validation.toBase58(),
+    expect(metas.map((meta) => meta.address)).toEqual([
+      extraAccount,
+      hookProgram,
+      validation,
     ]);
   });
 });

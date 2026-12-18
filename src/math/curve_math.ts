@@ -1,4 +1,3 @@
-import BN from "bn.js";
 import { PoolError } from "../errors";
 import { Rounding } from "../types";
 import {
@@ -18,15 +17,15 @@ import {
 
 /** Δx = L * (√P_upper - √P_lower) / (√P_upper * √P_lower) */
 export function getDeltaAmountXUnchecked(
-  lowerSqrtPrice: BN,
-  upperSqrtPrice: BN,
-  liquidity: BN,
+  lowerSqrtPrice: bigint,
+  upperSqrtPrice: bigint,
+  liquidity: bigint,
   round: Rounding,
-): BN {
+): bigint {
   tryCastU128(lowerSqrtPrice);
   tryCastU128(upperSqrtPrice);
   tryCastU128(liquidity);
-  if (lowerSqrtPrice.isZero()) {
+  if (lowerSqrtPrice === 0n) {
     throw PoolError.mathOverflow();
   }
   // (L << 64) * (√P_upper - √P_lower) passes 2^256 at the per-tick liquidity cap.
@@ -42,11 +41,11 @@ export function getDeltaAmountXUnchecked(
 }
 
 export function getDeltaAmountX(
-  lowerSqrtPrice: BN,
-  upperSqrtPrice: BN,
-  liquidity: BN,
+  lowerSqrtPrice: bigint,
+  upperSqrtPrice: bigint,
+  liquidity: bigint,
   round: Rounding,
-): BN {
+): bigint {
   return tryCastU64(
     getDeltaAmountXUnchecked(lowerSqrtPrice, upperSqrtPrice, liquidity, round),
   );
@@ -54,11 +53,11 @@ export function getDeltaAmountX(
 
 /** Δy = L * (√P_upper - √P_lower) */
 export function getDeltaAmountYUnchecked(
-  lowerSqrtPrice: BN,
-  upperSqrtPrice: BN,
-  liquidity: BN,
+  lowerSqrtPrice: bigint,
+  upperSqrtPrice: bigint,
+  liquidity: bigint,
   round: Rounding,
-): BN {
+): bigint {
   tryCastU128(lowerSqrtPrice);
   tryCastU128(upperSqrtPrice);
   tryCastU128(liquidity);
@@ -69,30 +68,30 @@ export function getDeltaAmountYUnchecked(
   if (round === Rounding.Up) {
     return downScaleCeil(prod, 64);
   }
-  return prod.shrn(64);
+  return prod >> 64n;
 }
 
 export function getDeltaAmountY(
-  lowerSqrtPrice: BN,
-  upperSqrtPrice: BN,
-  liquidity: BN,
+  lowerSqrtPrice: bigint,
+  upperSqrtPrice: bigint,
+  liquidity: bigint,
   round: Rounding,
-): BN {
+): bigint {
   return tryCastU64(
     getDeltaAmountYUnchecked(lowerSqrtPrice, upperSqrtPrice, liquidity, round),
   );
 }
 
 export function getNextSqrtPriceFromInput(
-  sqrtPrice: BN,
-  liquidity: BN,
-  amountIn: BN,
+  sqrtPrice: bigint,
+  liquidity: bigint,
+  amountIn: bigint,
   swapForY: boolean,
-): BN {
+): bigint {
   tryCastU128(sqrtPrice);
   tryCastU128(liquidity);
   tryCastU64(amountIn);
-  if (amountIn.isZero()) {
+  if (amountIn === 0n) {
     return sqrtPrice;
   }
 
@@ -112,10 +111,10 @@ export function getNextSqrtPriceFromInput(
 
 /** `√P' = √P × L / (L + Δx × √P)`, rounded up. */
 function getNextSqrtPriceFromAmountInXRoundingUp(
-  sqrtPrice: BN,
-  liquidity: BN,
-  amount: BN,
-): BN {
+  sqrtPrice: bigint,
+  liquidity: bigint,
+  amount: bigint,
+): bigint {
   const shiftedLiquidity = safeShl(liquidity, 64, U320_MAX);
   const product = safeMul(amount, sqrtPrice, U320_MAX);
   const denominator = safeAdd(shiftedLiquidity, product, U320_MAX);
@@ -128,29 +127,29 @@ function getNextSqrtPriceFromAmountInXRoundingUp(
 
 /** `√P' = √P + Δy / L`, rounded down. */
 function getNextSqrtPriceFromAmountInYRoundingDown(
-  sqrtPrice: BN,
-  liquidity: BN,
-  amount: BN,
-): BN {
+  sqrtPrice: bigint,
+  liquidity: bigint,
+  amount: bigint,
+): bigint {
   const quotient = safeDiv(safeShl(amount, 64, U128_MAX), liquidity, U128_MAX);
-  const result = sqrtPrice.add(quotient);
+  const result = sqrtPrice + quotient;
 
-  if (result.gt(U128_MAX)) {
-    return U128_MAX.clone();
+  if (result > U128_MAX) {
+    return U128_MAX;
   }
   return result;
 }
 
 /** L = Δx * √P_lower * √P_upper / (√P_upper - √P_lower); null when there is no X side. */
 export function getLiquidityFromAmountX(
-  lowerSqrtPrice: BN,
-  upperSqrtPrice: BN,
-  amountX: BN,
-): BN | null {
+  lowerSqrtPrice: bigint,
+  upperSqrtPrice: bigint,
+  amountX: bigint,
+): bigint | null {
   tryCastU128(lowerSqrtPrice);
   tryCastU128(upperSqrtPrice);
   tryCastU64(amountX);
-  if (lowerSqrtPrice.gte(upperSqrtPrice)) {
+  if (lowerSqrtPrice >= upperSqrtPrice) {
     return null;
   }
 
@@ -160,19 +159,19 @@ export function getLiquidityFromAmountX(
     U320_MAX,
   );
   const denominator = safeSub(upperSqrtPrice, lowerSqrtPrice, U128_MAX);
-  return safeDiv(prod, denominator, U320_MAX).shrn(64);
+  return safeDiv(prod, denominator, U320_MAX) >> 64n;
 }
 
 /** L = (Δy << 64) / (√P_upper - √P_lower); null when there is no Y side. */
 export function getLiquidityFromAmountY(
-  lowerSqrtPrice: BN,
-  upperSqrtPrice: BN,
-  amountY: BN,
-): BN | null {
+  lowerSqrtPrice: bigint,
+  upperSqrtPrice: bigint,
+  amountY: bigint,
+): bigint | null {
   tryCastU128(lowerSqrtPrice);
   tryCastU128(upperSqrtPrice);
   tryCastU64(amountY);
-  if (lowerSqrtPrice.gte(upperSqrtPrice)) {
+  if (lowerSqrtPrice >= upperSqrtPrice) {
     return null;
   }
   const deltaSqrtPrice = safeSub(upperSqrtPrice, lowerSqrtPrice, U128_MAX);

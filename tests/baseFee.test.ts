@@ -1,11 +1,11 @@
-import { Keypair, PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
+import { address, type Address } from "@solana/kit";
 import { describe, expect, it } from "vitest";
 import {
   ActivationType,
   baseFeeParameters,
   BaseFeeMode,
   bpsToFeeNumerator,
+  DEFAULT_ADDRESS,
   encodeFixedBaseFeeData,
   encodeMarketCapSchedulerBaseFeeData,
   encodeTimeSchedulerBaseFeeData,
@@ -45,19 +45,19 @@ const invalidParameters = expect.objectContaining({
 
 function baseFeeConfig(
   baseFeeMode: BaseFeeMode,
-  data: number[],
+  data: Uint8Array,
 ): BaseFeeConfig {
   return { baseFeeMode, data };
 }
 
 describe("pod encoders", () => {
   it("rejects negative inputs", () => {
-    expect(() => encodeFixedBaseFeeData(new BN(-1))).toThrow(invalidParameters);
+    expect(() => encodeFixedBaseFeeData(-1n)).toThrow(invalidParameters);
     expect(() => encodeFixedBaseFeeData(-1)).toThrow(invalidParameters);
     expect(() =>
       encodeTimeSchedulerBaseFeeData({
         cliffFeeNumerator: 1,
-        periodFrequency: new BN(-5),
+        periodFrequency: -5n,
         reductionFactor: 1,
         numberOfPeriod: 1,
       }),
@@ -72,12 +72,12 @@ describe("pod encoders", () => {
       }),
     ).toThrow(invalidParameters);
     expect(() =>
-      encodeBondingCurveActivationData({ targetIncreaseBps: new BN(-1) }),
+      encodeBondingCurveActivationData({ targetIncreaseBps: -1n }),
     ).toThrow(invalidParameters);
   });
 
   it("rejects values wider than the field", () => {
-    expect(() => encodeFixedBaseFeeData(U64_MAX.addn(1))).toThrow(
+    expect(() => encodeFixedBaseFeeData(U64_MAX + 1n)).toThrow(
       invalidParameters,
     );
     expect(() =>
@@ -112,7 +112,7 @@ describe("pod encoders", () => {
   });
 
   it("rejects time-based activation points wider than 40 bits", () => {
-    const inRange = new BN(1).shln(40).subn(1);
+    const inRange = (1n << 40n) - 1n;
     const params = {
       swapPoint: inRange,
       addLiquidityPoint: inRange,
@@ -123,29 +123,29 @@ describe("pod encoders", () => {
       data: encodeTimeBasedActivationData(params),
     });
     expect({
-      swapPoint: decoded.swapPoint.toString(),
-      addLiquidityPoint: decoded.addLiquidityPoint.toString(),
-      removeLiquidityPoint: decoded.removeLiquidityPoint.toString(),
+      swapPoint: decoded.swapPoint,
+      addLiquidityPoint: decoded.addLiquidityPoint,
+      removeLiquidityPoint: decoded.removeLiquidityPoint,
     }).toEqual({
-      swapPoint: inRange.toString(),
-      addLiquidityPoint: inRange.toString(),
-      removeLiquidityPoint: inRange.toString(),
+      swapPoint: inRange,
+      addLiquidityPoint: inRange,
+      removeLiquidityPoint: inRange,
     });
 
     expect(() =>
       encodeTimeBasedActivationData({
         ...params,
-        swapPoint: new BN(1).shln(40),
+        swapPoint: 1n << 40n,
       }),
     ).toThrow(invalidParameters);
     expect(() =>
       encodeTimeBasedActivationData({
         ...params,
-        swapPoint: new BN(1).shln(64),
+        swapPoint: 1n << 64n,
       }),
     ).toThrow(invalidParameters);
     expect(() =>
-      encodeTimeBasedActivationData({ ...params, swapPoint: new BN(-1) }),
+      encodeTimeBasedActivationData({ ...params, swapPoint: -1n }),
     ).toThrow(invalidParameters);
   });
 });
@@ -154,17 +154,17 @@ describe("pod decoders", () => {
   it("rejects base fee data that is not 31 bytes", () => {
     expect(() =>
       decodePodAlignedFixedFee(
-        baseFeeConfig(BaseFeeMode.Fixed, Array(30).fill(0)),
+        baseFeeConfig(BaseFeeMode.Fixed, new Uint8Array(30)),
       ),
     ).toThrow(invalidParameters);
     expect(() =>
       decodePodAlignedFeeTimeScheduler(
-        baseFeeConfig(BaseFeeMode.TimeSchedulerLinear, Array(32).fill(0)),
+        baseFeeConfig(BaseFeeMode.TimeSchedulerLinear, new Uint8Array(32)),
       ),
     ).toThrow(invalidParameters);
     expect(() =>
       decodePodAlignedFeeMarketCapScheduler(
-        baseFeeConfig(BaseFeeMode.MarketCapSchedulerLinear, []),
+        baseFeeConfig(BaseFeeMode.MarketCapSchedulerLinear, new Uint8Array(0)),
       ),
     ).toThrow(invalidParameters);
   });
@@ -173,17 +173,20 @@ describe("pod decoders", () => {
     expect(() =>
       decodePodAlignedActivationOpen({
         activationMode: 0,
-        data: Array(14).fill(0),
+        data: new Uint8Array(14),
       }),
     ).toThrow(invalidParameters);
     expect(() =>
       decodePodAlignedActivationBondingCurve({
         activationMode: 1,
-        data: Array(16).fill(0),
+        data: new Uint8Array(16),
       }),
     ).toThrow(invalidParameters);
     expect(() =>
-      decodePodAlignedActivationTimeBased({ activationMode: 2, data: [] }),
+      decodePodAlignedActivationTimeBased({
+        activationMode: 2,
+        data: new Uint8Array(0),
+      }),
     ).toThrow(invalidParameters);
   });
 });
@@ -198,32 +201,32 @@ describe("time scheduler linear parity", () => {
       numberOfPeriod: 120,
     }),
   );
-  const activationPoint = new BN(1000);
+  const activationPoint = 1000n;
 
-  const fee = (currentPoint: number): string =>
+  const fee = (currentPoint: number): bigint =>
     getBaseFeeNumerator(
       config,
-      new BN(currentPoint),
+      BigInt(currentPoint),
       activationPoint,
       Q64,
       Q64,
-    ).toString();
+    );
 
   it("validates", () => {
     expect(() => validateBaseFeeConfig(config)).not.toThrow();
   });
 
   it("matches the program formula", () => {
-    expect(fee(1000)).toBe("400000000");
-    expect(fee(1059)).toBe("400000000");
-    expect(fee(1060)).toBe("398633334");
-    expect(fee(1420)).toBe("390433338");
-    expect(fee(8200)).toBe("236000080");
+    expect(fee(1000)).toBe(400000000n);
+    expect(fee(1059)).toBe(400000000n);
+    expect(fee(1060)).toBe(398633334n);
+    expect(fee(1420)).toBe(390433338n);
+    expect(fee(8200)).toBe(236000080n);
   });
 
   it("clamps to number_of_period outside the schedule", () => {
-    expect(fee(999)).toBe("236000080");
-    expect(fee(1_000_000)).toBe("236000080");
+    expect(fee(999)).toBe(236000080n);
+    expect(fee(1_000_000)).toBe(236000080n);
   });
 });
 
@@ -237,45 +240,45 @@ describe("time scheduler exponential parity", () => {
       numberOfPeriod: 120,
     }),
   );
-  const activationPoint = new BN(1000);
+  const activationPoint = 1000n;
 
-  const fee = (currentPoint: number): string =>
+  const fee = (currentPoint: number): bigint =>
     getBaseFeeNumerator(
       config,
-      new BN(currentPoint),
+      BigInt(currentPoint),
       activationPoint,
       Q64,
       Q64,
-    ).toString();
+    );
 
   it("validates", () => {
     expect(() => validateBaseFeeConfig(config)).not.toThrow();
   });
 
   it("matches the program pow vectors", () => {
-    expect(fee(1000)).toBe("500000000");
-    expect(fee(1030)).toBe("487500000");
-    expect(fee(1089)).toBe("475312500");
-    expect(fee(1300)).toBe("388164810");
+    expect(fee(1000)).toBe(500000000n);
+    expect(fee(1030)).toBe(487500000n);
+    expect(fee(1089)).toBe(475312500n);
+    expect(fee(1300)).toBe(388164810n);
   });
 
   it("clamps to number_of_period outside the schedule", () => {
-    expect(fee(999)).toBe("23962045");
-    expect(fee(999_999)).toBe("23962045");
+    expect(fee(999)).toBe(23962045n);
+    expect(fee(999_999)).toBe(23962045n);
   });
 
   it("matches getFeeInPeriod vectors directly", () => {
-    const cliff = new BN(500_000_000);
-    const reduction = new BN(250);
-    expect(getFeeInPeriod(cliff, reduction, 0).toString()).toBe("500000000");
-    expect(getFeeInPeriod(cliff, reduction, 1).toString()).toBe("487500000");
-    expect(getFeeInPeriod(cliff, reduction, 10).toString()).toBe("388164810");
-    expect(getFeeInPeriod(cliff, reduction, 120).toString()).toBe("23962045");
+    const cliff = 500_000_000n;
+    const reduction = 250n;
+    expect(getFeeInPeriod(cliff, reduction, 0)).toBe(500000000n);
+    expect(getFeeInPeriod(cliff, reduction, 1)).toBe(487500000n);
+    expect(getFeeInPeriod(cliff, reduction, 10)).toBe(388164810n);
+    expect(getFeeInPeriod(cliff, reduction, 120)).toBe(23962045n);
   });
 });
 
 describe("market cap scheduler parity", () => {
-  const activationPoint = new BN(1000);
+  const activationPoint = 1000n;
   const initSqrtPrice = Q64;
 
   const linearConfig = baseFeeConfig(
@@ -299,21 +302,21 @@ describe("market cap scheduler parity", () => {
     }),
   );
 
-  const sqrtPriceAtBps = (bps: number): BN =>
-    initSqrtPrice.muln(10_000 + bps).divn(10_000);
+  const sqrtPriceAtBps = (bps: number): bigint =>
+    (initSqrtPrice * BigInt(10_000 + bps)) / 10_000n;
 
   const fee = (
     config: BaseFeeConfig,
     currentPoint: number,
-    sqrtPrice: BN,
-  ): string =>
+    sqrtPrice: bigint,
+  ): bigint =>
     getBaseFeeNumerator(
       config,
-      new BN(currentPoint),
+      BigInt(currentPoint),
       activationPoint,
       initSqrtPrice,
       sqrtPrice,
-    ).toString();
+    );
 
   it("validates", () => {
     expect(() => validateBaseFeeConfig(linearConfig)).not.toThrow();
@@ -321,40 +324,40 @@ describe("market cap scheduler parity", () => {
   });
 
   it("matches the program formula for the linear path", () => {
-    expect(fee(linearConfig, 1000, initSqrtPrice)).toBe("300000000");
-    expect(fee(linearConfig, 1000, initSqrtPrice.subn(1))).toBe("300000000");
-    expect(fee(linearConfig, 1000, sqrtPriceAtBps(250))).toBe("296000000");
-    expect(fee(linearConfig, 1000, sqrtPriceAtBps(999))).toBe("282000000");
-    expect(fee(linearConfig, 1000, sqrtPriceAtBps(20_000))).toBe("100000000");
+    expect(fee(linearConfig, 1000, initSqrtPrice)).toBe(300000000n);
+    expect(fee(linearConfig, 1000, initSqrtPrice - 1n)).toBe(300000000n);
+    expect(fee(linearConfig, 1000, sqrtPriceAtBps(250))).toBe(296000000n);
+    expect(fee(linearConfig, 1000, sqrtPriceAtBps(999))).toBe(282000000n);
+    expect(fee(linearConfig, 1000, sqrtPriceAtBps(20_000))).toBe(100000000n);
   });
 
   it("matches the program formula for the exponential path", () => {
-    expect(fee(exponentialConfig, 1000, initSqrtPrice)).toBe("300000000");
-    expect(fee(exponentialConfig, 1000, sqrtPriceAtBps(250))).toBe("270750000");
-    expect(fee(exponentialConfig, 1000, sqrtPriceAtBps(20_000))).toBe(
-      "1776158",
-    );
+    expect(fee(exponentialConfig, 1000, initSqrtPrice)).toBe(300000000n);
+    expect(fee(exponentialConfig, 1000, sqrtPriceAtBps(250))).toBe(270750000n);
+    expect(fee(exponentialConfig, 1000, sqrtPriceAtBps(20_000))).toBe(1776158n);
   });
 
   it("clamps to number_of_period outside the scheduler window", () => {
-    expect(fee(linearConfig, 999, initSqrtPrice)).toBe("100000000");
-    expect(fee(linearConfig, 4601, initSqrtPrice)).toBe("100000000");
-    expect(fee(exponentialConfig, 4601, initSqrtPrice)).toBe("1776158");
+    expect(fee(linearConfig, 999, initSqrtPrice)).toBe(100000000n);
+    expect(fee(linearConfig, 4601, initSqrtPrice)).toBe(100000000n);
+    expect(fee(exponentialConfig, 4601, initSqrtPrice)).toBe(1776158n);
   });
 });
 
 describe("bonding curve initialize validation", () => {
   const tickSpacing = 10;
   const alignedMaxTickId = alignTickDown(MAX_TICK_ID, tickSpacing);
-  const context = (initSqrtPrice: BN, depositor: PublicKey) => ({
-    activationPoint: new BN(0),
-    currentPoint: new BN(0),
+  const context = (initSqrtPrice: bigint, depositor: Address) => ({
+    activationPoint: 0n,
+    currentPoint: 0n,
     activationType: ActivationType.Timestamp,
     initSqrtPrice,
     tickSpacing,
     whitelistedAddLiquidity: depositor,
   });
-  const whitelistedAddLiquidity = Keypair.generate().publicKey;
+  const whitelistedAddLiquidity = address(
+    "4zvTTkbAuNSDv9rnV5DYVHVWvBhrksJzGRdfvyxBiwkX",
+  );
 
   function handler(targetIncreaseBps: number): ActivationBondingCurveHandler {
     return ActivationBondingCurveHandler.fromPoolActivationInfo(
@@ -385,7 +388,7 @@ describe("bonding curve initialize validation", () => {
   it("rejects a default whitelisted depositor, which would strand the pool", () => {
     expect(() =>
       handler(10_005).validateInitialize(
-        context(getSqrtPriceFromTickId(0), PublicKey.default),
+        context(getSqrtPriceFromTickId(0), DEFAULT_ADDRESS),
       ),
     ).toThrow(invalidParameters);
   });
@@ -413,8 +416,8 @@ describe("bps base fee builders", () => {
     );
 
   it("converts bps to a fee numerator", () => {
-    expect(bpsToFeeNumerator(1).toNumber()).toBe(100_000);
-    expect(bpsToFeeNumerator(10_000).toNumber()).toBe(1_000_000_000);
+    expect(bpsToFeeNumerator(1)).toBe(100_000n);
+    expect(bpsToFeeNumerator(10_000)).toBe(1_000_000_000n);
     expect(() => bpsToFeeNumerator(-1)).toThrow(invalidParameters);
     expect(() => bpsToFeeNumerator(0.5)).toThrow(invalidParameters);
   });
@@ -458,15 +461,15 @@ describe("bps base fee builders", () => {
     it("builds a linear schedule", () => {
       const baseFee = timeSchedulerBaseFeeParameters(timeParams);
       const inner = decodePodAlignedFeeTimeScheduler(baseFee);
-      expect(inner.cliffFeeNumerator.toNumber()).toBe(500_000_000);
-      expect(inner.periodFrequency.toNumber()).toBe(360);
-      expect(inner.reductionFactor.toNumber()).toBe(49_000_000);
+      expect(inner.cliffFeeNumerator).toBe(500_000_000n);
+      expect(inner.periodFrequency).toBe(360n);
+      expect(inner.reductionFactor).toBe(49_000_000n);
       expect(inner.numberOfPeriod).toBe(10);
 
       const fee = (point: number) =>
-        getBaseFeeNumerator(baseFee, new BN(point), new BN(1000), Q64, Q64);
-      expect(fee(1000).toNumber()).toBe(500_000_000);
-      expect(fee(1000 + 3600).toNumber()).toBe(10_000_000);
+        getBaseFeeNumerator(baseFee, BigInt(point), 1000n, Q64, Q64);
+      expect(fee(1000)).toBe(500_000_000n);
+      expect(fee(1000 + 3600)).toBe(10_000_000n);
     });
 
     it("floors the period length", () => {
@@ -477,7 +480,7 @@ describe("bps base fee builders", () => {
           totalDuration: 1000,
         }),
       );
-      expect(inner.periodFrequency.toNumber()).toBe(333);
+      expect(inner.periodFrequency).toBe(333n);
     });
 
     it("builds the tightest exponential schedule", () => {
@@ -488,19 +491,19 @@ describe("bps base fee builders", () => {
         numberOfPeriod: 100,
       });
       const inner = decodePodAlignedFeeTimeScheduler(baseFee);
-      expect(inner.reductionFactor.toNumber()).toBe(516);
+      expect(inner.reductionFactor).toBe(516n);
       expect(
-        FeeTimeScheduler.fromBaseFeeConfig(baseFee)
-          .getBaseFeeNumeratorByPeriod(100)
-          .toNumber(),
-      ).toBe(2_501_062);
+        FeeTimeScheduler.fromBaseFeeConfig(baseFee).getBaseFeeNumeratorByPeriod(
+          100,
+        ),
+      ).toBe(2_501_062n);
       expect(
         getFeeInPeriod(
           inner.cliffFeeNumerator,
-          inner.reductionFactor.addn(1),
+          inner.reductionFactor + 1n,
           100,
-        ).toNumber(),
-      ).toBe(2_474_828);
+        ),
+      ).toBe(2_474_828n);
     });
 
     it("keeps an exponential schedule ending at 1 bps valid", () => {
@@ -513,14 +516,14 @@ describe("bps base fee builders", () => {
       });
       expect(() => validateBaseFeeConfig(baseFee)).not.toThrow();
       const inner = decodePodAlignedFeeTimeScheduler(baseFee);
-      expect(inner.reductionFactor.toNumber()).toBe(879);
+      expect(inner.reductionFactor).toBe(879n);
       const settled = getFeeInPeriod(
         inner.cliffFeeNumerator,
         inner.reductionFactor,
         50,
       );
-      expect(settled.toNumber()).toBe(100_489);
-      expect(settled.gte(MIN_FEE_NUMERATOR)).toBe(true);
+      expect(settled).toBe(100_489n);
+      expect(settled >= MIN_FEE_NUMERATOR).toBe(true);
     });
 
     it("rejects invalid schedules", () => {
@@ -553,21 +556,21 @@ describe("bps base fee builders", () => {
       const baseFee = marketCapSchedulerBaseFeeParameters(marketCapParams);
       const inner = decodePodAlignedFeeMarketCapScheduler(baseFee);
       expect(inner.sqrtPriceStepBps).toBe(1800);
-      expect(inner.cliffFeeNumerator.toNumber()).toBe(100_000_000);
-      expect(inner.reductionFactor.toNumber()).toBe(1_950_000);
+      expect(inner.cliffFeeNumerator).toBe(100_000_000n);
+      expect(inner.reductionFactor).toBe(1_950_000n);
 
-      const activationPoint = new BN(1000);
-      const fee = (currentPoint: number, sqrtPrice: BN) =>
+      const activationPoint = 1000n;
+      const fee = (currentPoint: number, sqrtPrice: bigint) =>
         getBaseFeeNumerator(
           baseFee,
-          new BN(currentPoint),
+          BigInt(currentPoint),
           activationPoint,
           Q64,
           sqrtPrice,
-        ).toNumber();
-      expect(fee(1000, Q64)).toBe(100_000_000);
-      expect(fee(1000, Q64.muln(10))).toBe(2_500_000);
-      expect(fee(1000 + 86400 + 1, Q64)).toBe(2_500_000);
+        );
+      expect(fee(1000, Q64)).toBe(100_000_000n);
+      expect(fee(1000, Q64 * 10n)).toBe(2_500_000n);
+      expect(fee(1000 + 86400 + 1, Q64)).toBe(2_500_000n);
     });
 
     it("builds the tightest exponential schedule", () => {
@@ -578,22 +581,18 @@ describe("bps base fee builders", () => {
         numberOfPeriod: 100,
       });
       const inner = decodePodAlignedFeeMarketCapScheduler(baseFee);
-      expect(inner.reductionFactor.toNumber()).toBe(516);
+      expect(inner.reductionFactor).toBe(516n);
       expect(inner.sqrtPriceStepBps).toBe(900);
       expect(
-        getFeeInPeriod(
-          inner.cliffFeeNumerator,
-          inner.reductionFactor,
-          100,
-        ).toNumber(),
-      ).toBe(2_501_062);
+        getFeeInPeriod(inner.cliffFeeNumerator, inner.reductionFactor, 100),
+      ).toBe(2_501_062n);
       expect(
         getFeeInPeriod(
           inner.cliffFeeNumerator,
-          inner.reductionFactor.addn(1),
+          inner.reductionFactor + 1n,
           100,
-        ).toNumber(),
-      ).toBe(2_474_828);
+        ),
+      ).toBe(2_474_828n);
     });
 
     it("rejects invalid schedules", () => {

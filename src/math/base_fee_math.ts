@@ -1,4 +1,3 @@
-import BN from "bn.js";
 import {
   MAX_BASIS_POINT,
   MAX_EXPONENTIAL,
@@ -20,16 +19,16 @@ import {
 
 // cliff_fee_numerator * (1-reduction_factor/10_000)^passed_period
 export function getFeeInPeriod(
-  cliffFeeNumerator: BN,
-  reductionFactor: BN,
+  cliffFeeNumerator: bigint,
+  reductionFactor: bigint,
   passedPeriod: number,
-): BN {
-  if (reductionFactor.isZero()) {
+): bigint {
+  if (reductionFactor === 0n) {
     return cliffFeeNumerator;
   }
   const bps = safeDiv(
     safeShl(reductionFactor, SCALE_OFFSET, U128_MAX),
-    new BN(MAX_BASIS_POINT),
+    BigInt(MAX_BASIS_POINT),
     U128_MAX,
   );
   const base = safeSub(Q64, bps, U128_MAX);
@@ -38,31 +37,32 @@ export function getFeeInPeriod(
     throw PoolError.mathOverflow();
   }
 
-  const fee = safeMul(result, cliffFeeNumerator, U128_MAX).shrn(SCALE_OFFSET);
+  const fee =
+    safeMul(result, cliffFeeNumerator, U128_MAX) >> BigInt(SCALE_OFFSET);
   return tryCastU64(fee);
 }
 
 export function baseFeeNumeratorByPeriod(
   linear: boolean,
-  cliffFeeNumerator: BN,
-  reductionFactor: BN,
+  cliffFeeNumerator: bigint,
+  reductionFactor: bigint,
   period: number,
-): BN {
+): bigint {
   if (linear) {
     return safeSub(
       cliffFeeNumerator,
-      safeMul(reductionFactor, new BN(period), U64_MAX),
+      safeMul(reductionFactor, BigInt(period), U64_MAX),
       U64_MAX,
     );
   }
   return getFeeInPeriod(cliffFeeNumerator, reductionFactor, period);
 }
 
-export function pow(base: BN, exp: number): BN | null {
+export function pow(base: bigint, exp: number): bigint | null {
   let invert = exp < 0;
 
   if (exp === 0) {
-    return Q64.clone();
+    return Q64;
   }
 
   const absExp = Math.abs(exp);
@@ -71,10 +71,10 @@ export function pow(base: BN, exp: number): BN | null {
     return null;
   }
 
-  let squaredBase = base.clone();
-  let result = Q64.clone();
+  let squaredBase = base;
+  let result = Q64;
 
-  if (squaredBase.gte(result)) {
+  if (squaredBase >= result) {
     const inverted = checkedDiv(U128_MAX, squaredBase, U128_MAX);
     if (inverted === null) {
       return null;
@@ -89,7 +89,7 @@ export function pow(base: BN, exp: number): BN | null {
       if (product === null) {
         return false;
       }
-      result = product.shrn(SCALE_OFFSET);
+      result = product >> BigInt(SCALE_OFFSET);
     }
     return true;
   };
@@ -99,7 +99,7 @@ export function pow(base: BN, exp: number): BN | null {
     if (product === null) {
       return false;
     }
-    squaredBase = product.shrn(SCALE_OFFSET);
+    squaredBase = product >> BigInt(SCALE_OFFSET);
     return true;
   };
 
@@ -159,7 +159,7 @@ export function pow(base: BN, exp: number): BN | null {
   if (!squareBase()) return null;
   if (!applyBit(0x40000)) return null;
 
-  if (result.isZero()) {
+  if (result === 0n) {
     return null;
   }
 

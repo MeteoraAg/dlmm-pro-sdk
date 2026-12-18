@@ -4,6 +4,7 @@ pnpm-lock.yaml
 coverage
 *.so
 src/idl
+src/generated
 tests/fixtures
 target
 commons/idls

@@ -1,50 +1,56 @@
 import {
-  createTransferCheckedInstruction,
-  getTransferHook,
-  TOKEN_2022_PROGRAM_ID,
-  addExtraAccountMetasForExecute,
-  type Mint,
-} from "@solana/spl-token";
-import {
+  unwrapOption,
+  type Account,
   type AccountMeta,
-  type Commitment,
-  type Connection,
-  PublicKey,
-} from "@solana/web3.js";
-import { readTransferFeeMint, transferFeeMintReader } from "./account_reads";
+  type Address,
+} from "@solana/kit";
+import {
+  resolveExtraAccountMetasForExecute,
+  type Mint,
+} from "@solana-program/token-2022";
+import { DEFAULT_ADDRESS } from "../constants";
+import { DLMM_PRO_PROGRAM_ADDRESS } from "../generated";
+import {
+  readTransferFeeMint,
+  transferFeeMintReader,
+  type DlmmProRpc,
+} from "./account_reads";
 import { deriveReserve } from "./pda";
 import { remainingAccountsFromHooks, type HookKey } from "./remaining_accounts";
 
 export type TransferHookLeg = {
-  mint: PublicKey;
-  source: PublicKey;
-  destination: PublicKey;
-  authority: PublicKey;
+  mint: Address;
+  source: Address;
+  destination: Address;
+  authority: Address;
 };
 
 /** Reserve PDAs and the X/Y legs of an instruction moving both tokens between the user and the reserves. */
-export function reserveTransferLegs(args: {
-  pool: PublicKey;
-  tokenXMint: PublicKey;
-  tokenYMint: PublicKey;
-  userTokenX: PublicKey;
-  userTokenY: PublicKey;
+export async function reserveTransferLegs(args: {
+  pool: Address;
+  tokenXMint: Address;
+  tokenYMint: Address;
+  userTokenX: Address;
+  userTokenY: Address;
   /** The user for deposits, the pool authority for withdrawals. */
-  authority: PublicKey;
+  authority: Address;
   deposit: boolean;
-  programId: PublicKey;
-}): {
-  reserveX: PublicKey;
-  reserveY: PublicKey;
+  programAddress?: Address;
+}): Promise<{
+  reserveX: Address;
+  reserveY: Address;
   transferHookX: TransferHookLeg;
   transferHookY: TransferHookLeg;
-} {
-  const reserveX = deriveReserve(args.tokenXMint, args.pool, args.programId);
-  const reserveY = deriveReserve(args.tokenYMint, args.pool, args.programId);
+}> {
+  const programAddress = args.programAddress ?? DLMM_PRO_PROGRAM_ADDRESS;
+  const [reserveX, reserveY] = await Promise.all([
+    deriveReserve(args.tokenXMint, args.pool, programAddress),
+    deriveReserve(args.tokenYMint, args.pool, programAddress),
+  ]);
   const leg = (
-    mint: PublicKey,
-    user: PublicKey,
-    reserve: PublicKey,
+    mint: Address,
+    user: Address,
+    reserve: Address,
   ): TransferHookLeg => ({
     mint,
     source: args.deposit ? user : reserve,
@@ -69,54 +75,33 @@ export function reserveTransferLegs(args: {
  * the program reads from `RemainingAccountsInfo`.
  */
 export async function getExtraAccountMetasForTransferHook(
-  connection: Connection,
+  rpc: DlmmProRpc,
   leg: TransferHookLeg,
-  commitment?: Commitment,
 ): Promise<AccountMeta[]> {
-  return transferHookMetas(
-    connection,
-    leg,
-    await readTransferFeeMint(connection, leg.mint, commitment),
-    commitment,
-  );
+  return transferHookMetas(rpc, leg, await readTransferFeeMint(rpc, leg.mint));
 }
 
 async function transferHookMetas(
-  connection: Connection,
+  rpc: DlmmProRpc,
   leg: TransferHookLeg,
-  mint: Mint | null,
-  commitment?: Commitment,
+  mint: Account<Mint> | null,
 ): Promise<AccountMeta[]> {
-  if (!mint) {
+  const extensions = mint ? unwrapOption(mint.data.extensions) : null;
+  const hook = extensions?.find(
+    (extension) => extension.__kind === "TransferHook",
+  );
+  if (!hook || hook.programId === DEFAULT_ADDRESS) {
     return [];
   }
-  const hook = getTransferHook(mint);
-  if (!hook || hook.programId.equals(PublicKey.default)) {
-    return [];
-  }
-
-  const transfer = createTransferCheckedInstruction(
-    leg.source,
-    leg.mint,
-    leg.destination,
-    leg.authority,
-    0n,
-    mint.decimals,
-    [],
-    TOKEN_2022_PROGRAM_ID,
-  );
-  await addExtraAccountMetasForExecute(
-    connection,
-    transfer,
-    hook.programId,
-    leg.source,
-    leg.mint,
-    leg.destination,
-    leg.authority,
-    0n,
-    commitment,
-  );
-  return transfer.keys.slice(4);
+  return resolveExtraAccountMetasForExecute({
+    rpc,
+    transferHookProgramAddress: hook.programId,
+    source: leg.source,
+    mint: leg.mint,
+    destination: leg.destination,
+    owner: leg.authority,
+    amount: 0n,
+  });
 }
 
 /**
@@ -125,25 +110,18 @@ async function transferHookMetas(
  * are skipped. `readMint` shares a builder's mint reads with the hooks.
  */
 export async function resolveInstructionHooks(
-  connection: Connection,
-  commitment: Commitment | undefined,
+  rpc: DlmmProRpc,
   hooks: Partial<
     Record<HookKey, { metas?: AccountMeta[]; leg?: TransferHookLeg }>
   >,
-  readMint = transferFeeMintReader(connection, commitment),
+  readMint = transferFeeMintReader(rpc),
 ) {
   const resolved: Partial<Record<HookKey, AccountMeta[]>> = {};
   await Promise.all(
     Object.entries(hooks).map(async ([key, { metas, leg }]) => {
       resolved[key as HookKey] =
         metas ??
-        (leg &&
-          (await transferHookMetas(
-            connection,
-            leg,
-            await readMint(leg.mint),
-            commitment,
-          )));
+        (leg && (await transferHookMetas(rpc, leg, await readMint(leg.mint))));
     }),
   );
   return remainingAccountsFromHooks(resolved);

@@ -1,7 +1,11 @@
-import { BN } from "@coral-xyz/anchor";
-import { AccountLayout } from "@solana/spl-token";
-import { Keypair, PublicKey, Transaction } from "@solana/web3.js";
-import type { TransactionMetadata } from "litesvm";
+import {
+  generateKeyPairSigner,
+  type Address,
+  type Instruction,
+  type KeyPairSigner,
+} from "@solana/kit";
+import { getTokenDecoder } from "@solana-program/token-2022";
+import type { LiteSVM, TransactionMetadata } from "litesvm";
 import {
   derivePosition,
   deriveTickArrayBitmapExtension,
@@ -11,11 +15,11 @@ import {
   OperatorPermission,
   positionTotalLiquidity,
   tickArraysForSwap,
+  type NullableOptions,
   type StaticConfigParameters,
   type TickRange,
 } from "../../src";
 import { DEFAULT_TICK_RANGES, SQRT_PRICE_ONE } from "./constants";
-import type { LiteSVM } from "./litesvm";
 import { createStaticConfig, createWhitelistOperator } from "./operator";
 import { nextConfigIndex } from "./setup";
 import { createAndFundWallet, sendTransaction } from "./svm";
@@ -23,58 +27,59 @@ import { createToken, mintSplTokenTo } from "./token";
 
 /** Wallets and token accounts for one pair of SPL mints. */
 export type Market = {
-  admin: Keypair;
-  operator: Keypair;
-  payer: Keypair;
-  creator: Keypair;
-  lpOwner: Keypair;
-  swapper: Keypair;
-  tokenXMint: PublicKey;
-  tokenYMint: PublicKey;
-  lpTokenX: PublicKey;
-  lpTokenY: PublicKey;
-  swapperTokenX: PublicKey;
-  swapperTokenY: PublicKey;
-  operatorPda: PublicKey;
+  admin: KeyPairSigner;
+  operator: KeyPairSigner;
+  payer: KeyPairSigner;
+  creator: KeyPairSigner;
+  lpOwner: KeyPairSigner;
+  swapper: KeyPairSigner;
+  tokenXMint: Address;
+  tokenYMint: Address;
+  lpTokenX: Address;
+  lpTokenY: Address;
+  swapperTokenX: Address;
+  swapperTokenY: Address;
+  operatorPda: Address;
 };
 
-const SEED_AMOUNT = new BN(1_000_000_000);
-const FUNDED_AMOUNT = new BN(5_000_000);
-const FEE_ACCRUAL_SWAP = new BN(200_000);
+const SEED_AMOUNT = 1_000_000_000n;
+const FUNDED_AMOUNT = 5_000_000n;
+const FEE_ACCRUAL_SWAP = 200_000n;
 
 export type Deposit = {
   positionIndex: number;
-  maxTokenX: BN;
-  maxTokenY: BN;
+  maxTokenX: bigint;
+  maxTokenY: bigint;
 };
 
 export async function openPosition(
   svm: LiteSVM,
   client: DlmmProClient,
   args: {
-    pool: PublicKey;
-    owner: PublicKey;
-    payer: Keypair;
+    pool: Address;
+    owner: Address;
+    payer: KeyPairSigner;
     tickRanges: TickRange[];
   },
 ): Promise<{
-  nftMint: PublicKey;
-  nftMintKp: Keypair;
-  position: PublicKey;
-  nftAccount: PublicKey;
+  nftMint: Address;
+  nftMintSigner: KeyPairSigner;
+  position: Address;
+  nftAccount: Address;
 }> {
-  const nftMintKp = Keypair.generate();
-  const { tx, position, nftAccount } = await client.position.openPosition({
-    pool: args.pool,
-    owner: args.owner,
-    payer: args.payer.publicKey,
-    nftMint: nftMintKp.publicKey,
-    tickRanges: args.tickRanges,
-  });
-  sendTransaction(svm, tx, [args.payer, nftMintKp]);
+  const nftMintSigner = await generateKeyPairSigner();
+  const { instructions, position, nftAccount } =
+    await client.position.openPosition({
+      pool: args.pool,
+      owner: args.owner,
+      payer: args.payer,
+      nftMint: nftMintSigner,
+      tickRanges: args.tickRanges,
+    });
+  await sendTransaction(svm, instructions, args.payer);
   return {
-    nftMint: nftMintKp.publicKey,
-    nftMintKp,
+    nftMint: nftMintSigner.address,
+    nftMintSigner,
     position,
     nftAccount,
   };
@@ -84,21 +89,21 @@ export async function addLiquidity(
   svm: LiteSVM,
   client: DlmmProClient,
   args: {
-    pool: PublicKey;
-    nftMint: PublicKey;
-    signer: Keypair;
-    tokenXMint: PublicKey;
-    tokenYMint: PublicKey;
-    userTokenX: PublicKey;
-    userTokenY: PublicKey;
+    pool: Address;
+    nftMint: Address;
+    signer: KeyPairSigner;
+    tokenXMint: Address;
+    tokenYMint: Address;
+    userTokenX: Address;
+    userTokenY: Address;
     tickRanges: TickRange[];
     deposits: Deposit[];
   },
-): Promise<Transaction> {
+): Promise<Instruction[]> {
   const poolState = await client.state.fetchPool(args.pool);
-  let maxAmountX = new BN(0);
-  let maxAmountY = new BN(0);
-  const liquidities: BN[] = [];
+  let maxAmountX = 0n;
+  let maxAmountY = 0n;
+  const liquidities: bigint[] = [];
   const indexes: number[] = [];
 
   const sorted = [...args.deposits].sort(
@@ -117,15 +122,15 @@ export async function addLiquidity(
       }),
     );
     indexes.push(deposit.positionIndex);
-    maxAmountX = maxAmountX.add(deposit.maxTokenX);
-    maxAmountY = maxAmountY.add(deposit.maxTokenY);
+    maxAmountX += deposit.maxTokenX;
+    maxAmountY += deposit.maxTokenY;
   }
 
-  const { tx } = await client.position.addLiquidity({
+  const { instructions } = await client.position.addLiquidity({
     pool: args.pool,
     nftMint: args.nftMint,
-    owner: args.signer.publicKey,
-    signer: args.signer.publicKey,
+    owner: args.signer.address,
+    signer: args.signer,
     tokenXMint: args.tokenXMint,
     tokenYMint: args.tokenYMint,
     userTokenX: args.userTokenX,
@@ -139,112 +144,111 @@ export async function addLiquidity(
       liquidities,
     },
   });
-  sendTransaction(svm, tx, [args.signer]);
-  return tx;
+  await sendTransaction(svm, instructions, args.signer);
+  return instructions;
 }
 
 export async function removeLiquidity(
   svm: LiteSVM,
   client: DlmmProClient,
   args: {
-    pool: PublicKey;
-    nftMint: PublicKey;
-    signer: Keypair;
-    tokenXMint: PublicKey;
-    tokenYMint: PublicKey;
-    userTokenX: PublicKey;
-    userTokenY: PublicKey;
+    pool: Address;
+    nftMint: Address;
+    signer: KeyPairSigner;
+    tokenXMint: Address;
+    tokenYMint: Address;
+    userTokenX: Address;
+    userTokenY: Address;
     tickRanges: TickRange[];
-    withdrawals: { positionIndex: number; liquidity: BN }[];
+    withdrawals: { positionIndex: number; liquidity: bigint }[];
   },
 ): Promise<void> {
   const sorted = [...args.withdrawals].sort(
     (a, b) => a.positionIndex - b.positionIndex,
   );
-  const { tx } = await client.position.removeLiquidity({
+  const { instructions } = await client.position.removeLiquidity({
     pool: args.pool,
     nftMint: args.nftMint,
-    owner: args.signer.publicKey,
-    signer: args.signer.publicKey,
+    owner: args.signer.address,
+    signer: args.signer,
     tokenXMint: args.tokenXMint,
     tokenYMint: args.tokenYMint,
     userTokenX: args.userTokenX,
     userTokenY: args.userTokenY,
     tickRanges: args.tickRanges,
     parameters: {
-      minAmountX: new BN(0),
-      minAmountY: new BN(0),
+      minAmountX: 0n,
+      minAmountY: 0n,
       expectedLayoutVersion: null,
       bitmap: liquidityBitmap(sorted.map((item) => item.positionIndex)),
       liquidities: sorted.map((item) => item.liquidity),
     },
   });
-  sendTransaction(svm, tx, [args.signer]);
+  await sendTransaction(svm, instructions, args.signer);
 }
 
 export async function swap(
   svm: LiteSVM,
   client: DlmmProClient,
   args: {
-    pool: PublicKey;
-    user: Keypair;
-    tokenXMint: PublicKey;
-    tokenYMint: PublicKey;
-    userTokenIn: PublicKey;
-    userTokenOut: PublicKey;
-    inputAmount: BN;
-    minimumOutputAmount?: BN;
+    pool: Address;
+    user: KeyPairSigner;
+    tokenXMint: Address;
+    tokenYMint: Address;
+    userTokenIn: Address;
+    userTokenOut: Address;
+    inputAmount: bigint;
+    minimumOutputAmount?: bigint;
   },
 ): Promise<TransactionMetadata> {
   const poolState = await client.state.fetchPool(args.pool);
   const extensionState =
     poolState.isBitmapExtensionInitialized === 1
       ? await client.state.fetchTickArrayBitmapExtension(
-          deriveTickArrayBitmapExtension(args.pool),
+          await deriveTickArrayBitmapExtension(args.pool),
         )
       : null;
   const outAccount = svm.getAccount(args.userTokenOut);
-  if (!outAccount) {
-    throw new Error(`token account not found: ${args.userTokenOut.toBase58()}`);
+  if (!outAccount.exists) {
+    throw new Error(`token account not found: ${args.userTokenOut}`);
   }
-  const swapForY = AccountLayout.decode(
-    Buffer.from(outAccount.data),
-  ).mint.equals(args.tokenYMint);
-  const { tickArrays } = tickArraysForSwap({
+  const swapForY =
+    getTokenDecoder().decode(outAccount.data).mint === args.tokenYMint;
+  const { tickArrays } = await tickArraysForSwap({
     pool: args.pool,
     poolState,
     extensionState,
     swapForY,
   });
 
-  const { tx } = await client.pool.swap({
+  const { instructions } = await client.pool.swap({
     pool: args.pool,
     tokenXMint: args.tokenXMint,
     tokenYMint: args.tokenYMint,
     userTokenIn: args.userTokenIn,
     userTokenOut: args.userTokenOut,
-    user: args.user.publicKey,
+    user: args.user,
     swapForY,
     parameters: {
       inputAmount: args.inputAmount,
-      minimumOutputAmount: args.minimumOutputAmount ?? new BN(0),
+      minimumOutputAmount: args.minimumOutputAmount ?? 0n,
     },
     tickArrays,
   });
-  return sendTransaction(svm, tx, [args.user]);
+  return sendTransaction(svm, instructions, args.user);
 }
 
 export async function claimFee(
   svm: LiteSVM,
   client: DlmmProClient,
   args: {
-    pool: PublicKey;
-    nftMint: PublicKey;
-    signer: Keypair;
-    tokenXMint: PublicKey;
-    tokenYMint: PublicKey;
-    userTokenX: PublicKey;
-    userTokenY: PublicKey;
+    pool: Address;
+    nftMint: Address;
+    signer: KeyPairSigner;
+    tokenXMint: Address;
+    tokenYMint: Address;
+    userTokenX: Address;
+    userTokenY: Address;
     /** All ranges of the position array; `positionIndexes` selects which to refresh. */
     tickRanges: TickRange[];
     positionIndexes?: number[];
@@ -252,11 +256,11 @@ export async function claimFee(
 ): Promise<void> {
   const indexes =
     args.positionIndexes ?? args.tickRanges.map((_, index) => index);
-  const { tx } = await client.position.claimFee({
+  const { instructions } = await client.position.claimFee({
     pool: args.pool,
     nftMint: args.nftMint,
-    owner: args.signer.publicKey,
-    signer: args.signer.publicKey,
+    owner: args.signer.address,
+    signer: args.signer,
     tokenXMint: args.tokenXMint,
     tokenYMint: args.tokenYMint,
     userTokenX: args.userTokenX,
@@ -264,38 +268,40 @@ export async function claimFee(
     bitmap: liquidityBitmap(indexes),
     tickRanges: indexes.map((index) => args.tickRanges[index]),
   });
-  sendTransaction(svm, tx, [args.signer]);
+  await sendTransaction(svm, instructions, args.signer);
 }
 
 export async function closePosition(
   svm: LiteSVM,
   client: DlmmProClient,
   args: {
-    pool: PublicKey;
-    nftMint: PublicKey;
-    owner: Keypair;
-    rentReceiver: PublicKey;
+    pool: Address;
+    nftMint: Address;
+    owner: KeyPairSigner;
+    rentReceiver: Address;
     tickRanges: TickRange[];
   },
 ): Promise<void> {
-  const { tx } = await client.position.closePosition({
+  const { instructions } = await client.position.closePosition({
     pool: args.pool,
     nftMint: args.nftMint,
-    owner: args.owner.publicKey,
+    owner: args.owner,
     rentReceiver: args.rentReceiver,
     tickRanges: args.tickRanges,
   });
-  sendTransaction(svm, tx, [args.owner]);
+  await sendTransaction(svm, instructions, args.owner);
 }
 
 export async function getPositionTotalLiquidity(
   client: DlmmProClient,
-  nftMint: PublicKey,
-): Promise<BN> {
-  const positions = await client.state.decodePositions(derivePosition(nftMint));
+  nftMint: Address,
+): Promise<bigint> {
+  const positions = await client.state.decodePositions(
+    await derivePosition(nftMint),
+  );
   return positions.reduce(
-    (sum, position) => sum.add(positionTotalLiquidity(position)),
-    new BN(0),
+    (sum, position) => sum + positionTotalLiquidity(position),
+    0n,
   );
 }
 
@@ -305,29 +311,29 @@ export async function initializeStaticPool(
   client: DlmmProClient,
   market: Market,
   options: {
-    initialSqrtPrice?: BN;
-    configArgs?: StaticConfigParameters;
-    tokenBadgeY?: PublicKey;
+    initialSqrtPrice?: bigint;
+    configArgs?: NullableOptions<StaticConfigParameters>;
+    tokenBadgeY?: Address;
   } = {},
-): Promise<PublicKey> {
+): Promise<Address> {
   const config = await createStaticConfig(
     svm,
-    client.connection,
     market.operator,
     market.payer,
     nextConfigIndex(),
     options.configArgs,
   );
-  const { tx, pool } = await client.pool.initializePoolWithStaticConfig({
-    config,
-    tokenXMint: market.tokenXMint,
-    tokenYMint: market.tokenYMint,
-    creator: market.creator.publicKey,
-    payer: market.payer.publicKey,
-    initialSqrtPrice: options.initialSqrtPrice ?? SQRT_PRICE_ONE,
-    tokenBadgeY: options.tokenBadgeY,
-  });
-  sendTransaction(svm, tx, [market.payer]);
+  const { instructions, pool } =
+    await client.pool.initializePoolWithStaticConfig({
+      config,
+      tokenXMint: market.tokenXMint,
+      tokenYMint: market.tokenYMint,
+      creator: market.creator.address,
+      payer: market.payer,
+      initialSqrtPrice: options.initialSqrtPrice ?? SQRT_PRICE_ONE,
+      tokenBadgeY: options.tokenBadgeY,
+    });
+  await sendTransaction(svm, instructions, market.payer);
   return pool;
 }
 
@@ -336,16 +342,16 @@ export async function openFundedPosition(
   svm: LiteSVM,
   client: DlmmProClient,
   market: Market,
-  pool: PublicKey,
+  pool: Address,
   tickRanges: TickRange[],
   {
     maxAmount = FUNDED_AMOUNT,
     fundedIndexes = tickRanges.map((_, index) => index),
-  }: { maxAmount?: BN; fundedIndexes?: number[] } = {},
+  }: { maxAmount?: bigint; fundedIndexes?: number[] } = {},
 ): Promise<Awaited<ReturnType<typeof openPosition>>> {
   const opened = await openPosition(svm, client, {
     pool,
-    owner: market.lpOwner.publicKey,
+    owner: market.lpOwner.address,
     payer: market.payer,
     tickRanges,
   });
@@ -380,11 +386,11 @@ export async function seedCrossArrayLiquidity(
   svm: LiteSVM,
   client: DlmmProClient,
   market: Market,
-  pool: PublicKey,
+  pool: Address,
 ): Promise<void> {
   const opened = await openPosition(svm, client, {
     pool,
-    owner: market.lpOwner.publicKey,
+    owner: market.lpOwner.address,
     payer: market.payer,
     tickRanges: CROSS_ARRAY_RANGES,
   });
@@ -400,10 +406,10 @@ export async function seedCrossArrayLiquidity(
     deposits: [
       {
         positionIndex: 0,
-        maxTokenX: new BN(10_000),
-        maxTokenY: new BN(10_000),
+        maxTokenX: 10_000n,
+        maxTokenY: 10_000n,
       },
-      { positionIndex: 1, maxTokenX: new BN(0), maxTokenY: new BN(200_000) },
+      { positionIndex: 1, maxTokenX: 0n, maxTokenY: 200_000n },
     ],
   });
 }
@@ -413,7 +419,7 @@ export function seedPoolLiquidity(
   svm: LiteSVM,
   client: DlmmProClient,
   market: Market,
-  pool: PublicKey,
+  pool: Address,
   tickRanges: TickRange[] = DEFAULT_TICK_RANGES,
 ): ReturnType<typeof openFundedPosition> {
   return openFundedPosition(svm, client, market, pool, tickRanges, {
@@ -426,9 +432,9 @@ export function pushPrice(
   svm: LiteSVM,
   client: DlmmProClient,
   market: Market,
-  pool: PublicKey,
+  pool: Address,
   direction: "up" | "down",
-  inputAmount: BN,
+  inputAmount: bigint,
 ): Promise<TransactionMetadata> {
   const up = direction === "up";
   return swap(svm, client, {
@@ -447,23 +453,19 @@ export async function accrueFees(
   svm: LiteSVM,
   client: DlmmProClient,
   market: Market,
-  pool: PublicKey,
+  pool: Address,
 ): Promise<void> {
   await pushPrice(svm, client, market, pool, "down", FEE_ACCRUAL_SWAP);
   await pushPrice(svm, client, market, pool, "up", FEE_ACCRUAL_SWAP);
 }
 
 /** The accounts position builders take when the market's LP acts on its own NFT. */
-export function lpAccounts(
-  market: Market,
-  pool: PublicKey,
-  nftMint: PublicKey,
-) {
+export function lpAccounts(market: Market, pool: Address, nftMint: Address) {
   return {
     pool,
     nftMint,
-    owner: market.lpOwner.publicKey,
-    signer: market.lpOwner.publicKey,
+    owner: market.lpOwner.address,
+    signer: market.lpOwner,
     tokenXMint: market.tokenXMint,
     tokenYMint: market.tokenYMint,
     userTokenX: market.lpTokenX,
@@ -473,40 +475,48 @@ export function lpAccounts(
 
 export async function createFundedMarket(args: {
   svm: LiteSVM;
-  client: DlmmProClient;
   permissions?: OperatorPermission[];
 }): Promise<Market> {
-  const { svm, client } = args;
-  const admin = createAndFundWallet(svm);
-  const operator = createAndFundWallet(svm);
-  const payer = createAndFundWallet(svm);
-  const creator = createAndFundWallet(svm);
-  const lpOwner = createAndFundWallet(svm);
-  const swapper = createAndFundWallet(svm);
+  const { svm } = args;
+  const admin = await createAndFundWallet(svm);
+  const operator = await createAndFundWallet(svm);
+  const payer = await createAndFundWallet(svm);
+  const creator = await createAndFundWallet(svm);
+  const lpOwner = await createAndFundWallet(svm);
+  const swapper = await createAndFundWallet(svm);
 
   const operatorPda = await createWhitelistOperator(
     svm,
-    client.connection,
     admin,
-    operator.publicKey,
+    operator.address,
     args.permissions ?? [OperatorPermission.CreateConfigKey],
   );
 
-  const tokenXMint = createToken(svm, payer);
-  const tokenYMint = createToken(svm, payer);
-  const lpTokenX = mintSplTokenTo(svm, payer, tokenXMint, lpOwner.publicKey);
-  const lpTokenY = mintSplTokenTo(svm, payer, tokenYMint, lpOwner.publicKey);
-  const swapperTokenX = mintSplTokenTo(
+  const tokenXMint = await createToken(svm, payer);
+  const tokenYMint = await createToken(svm, payer);
+  const lpTokenX = await mintSplTokenTo(
     svm,
     payer,
     tokenXMint,
-    swapper.publicKey,
+    lpOwner.address,
   );
-  const swapperTokenY = mintSplTokenTo(
+  const lpTokenY = await mintSplTokenTo(
     svm,
     payer,
     tokenYMint,
-    swapper.publicKey,
+    lpOwner.address,
+  );
+  const swapperTokenX = await mintSplTokenTo(
+    svm,
+    payer,
+    tokenXMint,
+    swapper.address,
+  );
+  const swapperTokenY = await mintSplTokenTo(
+    svm,
+    payer,
+    tokenYMint,
+    swapper.address,
   );
 
   return {

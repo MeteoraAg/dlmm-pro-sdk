@@ -1,82 +1,91 @@
 import {
-  TOKEN_2022_PROGRAM_ID,
-  TOKEN_PROGRAM_ID,
-  unpackMint,
-  type Mint,
-} from "@solana/spl-token";
+  address,
+  fetchEncodedAccount,
+  type Account,
+  type Address,
+  type EncodedAccount,
+  type GetAccountInfoApi,
+  type GetMultipleAccountsApi,
+  type Rpc,
+} from "@solana/kit";
 import {
-  type AccountInfo,
-  type Commitment,
-  type Connection,
-  PublicKey,
-  SYSVAR_CLOCK_PUBKEY,
-} from "@solana/web3.js";
-import BN from "bn.js";
+  decodeMint,
+  TOKEN_2022_PROGRAM_ADDRESS,
+  TOKEN_PROGRAM_ADDRESS,
+  type Mint,
+} from "@solana-program/token-2022";
+
+/**
+ * The RPC methods the SDK reads accounts with. Reads carry no commitment of
+ * their own: they use the default the RPC was created with.
+ */
+export type DlmmProRpc = Rpc<GetAccountInfoApi & GetMultipleAccountsApi>;
+
+const SYSVAR_CLOCK_ADDRESS = address(
+  "SysvarC1ock11111111111111111111111111111111",
+);
 
 /** Slot, unix timestamp, and epoch from the Clock sysvar the program reads. */
 export async function readClock(
-  connection: Connection,
-  commitment?: Commitment,
-): Promise<{ slot: BN; timestamp: BN; epoch: bigint }> {
-  const info = await connection.getAccountInfo(SYSVAR_CLOCK_PUBKEY, commitment);
-  if (!info) {
+  rpc: DlmmProRpc,
+): Promise<{ slot: bigint; timestamp: bigint; epoch: bigint }> {
+  const account = await fetchEncodedAccount(rpc, SYSVAR_CLOCK_ADDRESS);
+  if (!account.exists) {
     throw new Error("Clock sysvar not found");
   }
   // slot u64, epoch_start_timestamp i64, epoch u64, leader_schedule_epoch u64,
   // unix_timestamp i64
+  const view = new DataView(
+    account.data.buffer,
+    account.data.byteOffset,
+    account.data.byteLength,
+  );
   return {
-    slot: new BN(info.data.readBigUInt64LE(0).toString()),
-    timestamp: new BN(info.data.readBigInt64LE(32).toString()),
-    epoch: info.data.readBigUInt64LE(16),
+    slot: view.getBigUint64(0, true),
+    timestamp: view.getBigInt64(32, true),
+    epoch: view.getBigUint64(16, true),
   };
 }
 
 /** The mint's account; throws unless the SPL Token or Token-2022 program owns it. */
 export async function readMintAccount(
-  connection: Connection,
-  mint: PublicKey,
-  commitment?: Commitment,
-): Promise<AccountInfo<Buffer>> {
-  const info = await connection.getAccountInfo(mint, commitment);
-  if (!info) {
-    throw new Error(`Mint account not found: ${mint.toBase58()}`);
+  rpc: DlmmProRpc,
+  mint: Address,
+): Promise<EncodedAccount> {
+  const account = await fetchEncodedAccount(rpc, mint);
+  if (!account.exists) {
+    throw new Error(`Mint account not found: ${mint}`);
   }
   if (
-    !info.owner.equals(TOKEN_PROGRAM_ID) &&
-    !info.owner.equals(TOKEN_2022_PROGRAM_ID)
+    account.programAddress !== TOKEN_PROGRAM_ADDRESS &&
+    account.programAddress !== TOKEN_2022_PROGRAM_ADDRESS
   ) {
-    throw new Error(
-      `Mint ${mint.toBase58()} is not owned by a supported token program`,
-    );
+    throw new Error(`Mint ${mint} is not owned by a supported token program`);
   }
-  return info;
+  return account;
 }
 
-/** Unpacked Token-2022 mint, or `null` for an SPL Token mint, which has no transfer fee. */
+/** The Token-2022 mint account, or `null` for an SPL Token mint, which has no transfer fee. */
 export async function readTransferFeeMint(
-  connection: Connection,
-  mint: PublicKey,
-  commitment?: Commitment,
-): Promise<Mint | null> {
-  const info = await readMintAccount(connection, mint, commitment);
-  return info.owner.equals(TOKEN_2022_PROGRAM_ID)
-    ? unpackMint(mint, info, info.owner)
+  rpc: DlmmProRpc,
+  mint: Address,
+): Promise<Account<Mint> | null> {
+  const account = await readMintAccount(rpc, mint);
+  return account.programAddress === TOKEN_2022_PROGRAM_ADDRESS
+    ? decodeMint(account)
     : null;
 }
 
-export type TransferFeeMintReader = (mint: PublicKey) => Promise<Mint | null>;
+export type TransferFeeMintReader = (
+  mint: Address,
+) => Promise<Account<Mint> | null>;
 
 /** A `readTransferFeeMint` that reads each mint once and shares the result. */
-export function transferFeeMintReader(
-  connection: Connection,
-  commitment?: Commitment,
-): TransferFeeMintReader {
-  const reads = new Map<string, Promise<Mint | null>>();
+export function transferFeeMintReader(rpc: DlmmProRpc): TransferFeeMintReader {
+  const reads = new Map<Address, Promise<Account<Mint> | null>>();
   return (mint) => {
-    const key = mint.toBase58();
-    const read =
-      reads.get(key) ?? readTransferFeeMint(connection, mint, commitment);
-    reads.set(key, read);
+    const read = reads.get(mint) ?? readTransferFeeMint(rpc, mint);
+    reads.set(mint, read);
     return read;
   };
 }

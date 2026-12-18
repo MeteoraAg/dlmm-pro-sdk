@@ -1,7 +1,8 @@
-import type { PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
-import { BITMAP_SIZE, DLMM_PRO_PROGRAM_ID } from "../constants";
+import type { Address } from "@solana/kit";
+import { BITMAP_SIZE } from "../constants";
 import { PoolError } from "../errors";
+import { DLMM_PRO_PROGRAM_ADDRESS } from "../generated";
+import { bitLength, trailingZeroBits } from "../math/safe_math";
 import { deriveTickArray } from "../helpers/pda";
 import {
   overflowsDefaultTickArrayBitmap,
@@ -15,16 +16,16 @@ const U1024_BITS = BITMAP_SIZE * 2;
 const MIN_BITMAP_INDEX = -BITMAP_SIZE;
 const MAX_BITMAP_INDEX = BITMAP_SIZE - 1;
 
-function fromLimbs(limbs: BN[]): BN {
-  let value = new BN(0);
+function fromLimbs(limbs: bigint[]): bigint {
+  let value = 0n;
   for (let i = limbs.length - 1; i >= 0; i--) {
-    value = value.shln(64).or(limbs[i]);
+    value = (value << 64n) | limbs[i];
   }
   return value;
 }
 
-function leadingZeros(value: BN, bits: number): number {
-  return bits - value.bitLength();
+function leadingZeros(value: bigint, bits: number): number {
+  return bits - bitLength(value);
 }
 
 function internalNextIndex(
@@ -39,20 +40,20 @@ function internalNextIndex(
     if (arrayOffset > bitmapRange) {
       throw PoolError.mathOverflow();
     }
-    const offsetBitMap = bitmap
-      .shln(bitmapRange - arrayOffset)
-      .maskn(U1024_BITS);
-    if (offsetBitMap.isZero()) {
+    const offsetBitMap =
+      (bitmap << BigInt(bitmapRange - arrayOffset)) &
+      ((1n << BigInt(U1024_BITS)) - 1n);
+    if (offsetBitMap === 0n) {
       return [MIN_BITMAP_INDEX - 1, false];
     }
     const nextBit = leadingZeros(offsetBitMap, U1024_BITS);
     return [fromTickIndex - nextBit, true];
   }
-  const offsetBitMap = bitmap.shrn(arrayOffset);
-  if (offsetBitMap.isZero()) {
+  const offsetBitMap = bitmap >> BigInt(arrayOffset);
+  if (offsetBitMap === 0n) {
     return [MAX_BITMAP_INDEX + 1, false];
   }
-  const nextBit = offsetBitMap.zeroBits();
+  const nextBit = trailingZeroBits(offsetBitMap);
   return [fromTickIndex + nextBit, true];
 }
 
@@ -106,7 +107,9 @@ function extensionBit(
       ? extension.negativeBitmap[offset]
       : extension.positiveBitmap[offset];
   const bitmap = fromLimbs(limbs);
-  return bitmap.testn(extensionOffsetInBitmap(tickArrayIndex));
+  return (
+    ((bitmap >> BigInt(extensionOffsetInBitmap(tickArrayIndex))) & 1n) === 1n
+  );
 }
 
 function extensionIterBitmap(
@@ -124,17 +127,17 @@ function extensionIterBitmap(
       for (let i = offset; i >= 0; i--) {
         let bitmap = fromLimbs(extension.negativeBitmap[i]);
         if (i === offset) {
-          bitmap = bitmap
-            .shln(BITMAP_SIZE - tickArrayOffset - 1)
-            .maskn(BITMAP_SIZE);
-          if (bitmap.isZero()) {
+          bitmap =
+            (bitmap << BigInt(BITMAP_SIZE - tickArrayOffset - 1)) &
+            ((1n << BigInt(BITMAP_SIZE)) - 1n);
+          if (bitmap === 0n) {
             continue;
           }
           const tickArrayOffsetInBitmap =
             tickArrayOffset - leadingZeros(bitmap, BITMAP_SIZE);
           return toTickArrayIndex(i, tickArrayOffsetInBitmap, false);
         }
-        if (bitmap.isZero()) {
+        if (bitmap === 0n) {
           continue;
         }
         const tickArrayOffsetInBitmap =
@@ -145,17 +148,18 @@ function extensionIterBitmap(
       for (let i = offset; i < EXTENSION_BITMAP_SIZE; i++) {
         let bitmap = fromLimbs(extension.negativeBitmap[i]);
         if (i === offset) {
-          bitmap = bitmap.shrn(tickArrayOffset);
-          if (bitmap.isZero()) {
+          bitmap = bitmap >> BigInt(tickArrayOffset);
+          if (bitmap === 0n) {
             continue;
           }
-          const tickArrayOffsetInBitmap = tickArrayOffset + bitmap.zeroBits();
+          const tickArrayOffsetInBitmap =
+            tickArrayOffset + trailingZeroBits(bitmap);
           return toTickArrayIndex(i, tickArrayOffsetInBitmap, false);
         }
-        if (bitmap.isZero()) {
+        if (bitmap === 0n) {
           continue;
         }
-        return toTickArrayIndex(i, bitmap.zeroBits(), false);
+        return toTickArrayIndex(i, trailingZeroBits(bitmap), false);
       }
     }
   } else {
@@ -163,33 +167,34 @@ function extensionIterBitmap(
       for (let i = offset; i < EXTENSION_BITMAP_SIZE; i++) {
         let bitmap = fromLimbs(extension.positiveBitmap[i]);
         if (i === offset) {
-          bitmap = bitmap.shrn(tickArrayOffset);
-          if (bitmap.isZero()) {
+          bitmap = bitmap >> BigInt(tickArrayOffset);
+          if (bitmap === 0n) {
             continue;
           }
-          const tickArrayOffsetInBitmap = tickArrayOffset + bitmap.zeroBits();
+          const tickArrayOffsetInBitmap =
+            tickArrayOffset + trailingZeroBits(bitmap);
           return toTickArrayIndex(i, tickArrayOffsetInBitmap, true);
         }
-        if (bitmap.isZero()) {
+        if (bitmap === 0n) {
           continue;
         }
-        return toTickArrayIndex(i, bitmap.zeroBits(), true);
+        return toTickArrayIndex(i, trailingZeroBits(bitmap), true);
       }
     } else {
       for (let i = offset; i >= 0; i--) {
         let bitmap = fromLimbs(extension.positiveBitmap[i]);
         if (i === offset) {
-          bitmap = bitmap
-            .shln(BITMAP_SIZE - tickArrayOffset - 1)
-            .maskn(BITMAP_SIZE);
-          if (bitmap.isZero()) {
+          bitmap =
+            (bitmap << BigInt(BITMAP_SIZE - tickArrayOffset - 1)) &
+            ((1n << BigInt(BITMAP_SIZE)) - 1n);
+          if (bitmap === 0n) {
             continue;
           }
           const tickArrayOffsetInBitmap =
             tickArrayOffset - leadingZeros(bitmap, BITMAP_SIZE);
           return toTickArrayIndex(i, tickArrayOffsetInBitmap, true);
         }
-        if (bitmap.isZero()) {
+        if (bitmap === 0n) {
           continue;
         }
         const tickArrayOffsetInBitmap =
@@ -296,16 +301,16 @@ export function getNonZeroLiquidityNextIndex(
  * Tick arrays for a swap, ordered for the program's single forward pass: descending indices when `swapForY`, ascending otherwise, starting from the current tick's array.
  * With a `tickIdLimit`, for `swapPartialFill`, the walk ends at the tick array holding it.
  */
-export function tickArraysForSwap(args: {
-  pool: PublicKey;
+export async function tickArraysForSwap(args: {
+  pool: Address;
   poolState: PoolBitmapState;
   extensionState?: BitmapExtensionState | null;
   swapForY: boolean;
   tickIdLimit?: number | null;
   maxTickArrays?: number;
-  programId?: PublicKey;
-}): { tickArrays: PublicKey[]; requiresBitmapExtension: boolean } {
-  const programId = args.programId ?? DLMM_PRO_PROGRAM_ID;
+  programAddress?: Address;
+}): Promise<{ tickArrays: Address[]; requiresBitmapExtension: boolean }> {
+  const programAddress = args.programAddress ?? DLMM_PRO_PROGRAM_ADDRESS;
   const maxTickArrays = args.maxTickArrays ?? 3;
   if (!Number.isInteger(maxTickArrays) || maxTickArrays <= 0) {
     throw PoolError.invalidParameters(
@@ -326,7 +331,7 @@ export function tickArraysForSwap(args: {
       ? null
       : tickIndexFromId(tickIdLimit, args.poolState.tickSpacing);
 
-  const tickArrays: PublicKey[] = [];
+  const tickArrayIndexes: number[] = [];
   let index = getNonZeroLiquidityNextIndex(
     args.poolState,
     args.swapForY,
@@ -342,8 +347,8 @@ export function tickArraysForSwap(args: {
     ) {
       break;
     }
-    tickArrays.push(deriveTickArray(args.pool, index, programId));
-    if (tickArrays.length === maxTickArrays) {
+    tickArrayIndexes.push(index);
+    if (tickArrayIndexes.length === maxTickArrays) {
       break;
     }
     index = getNonZeroLiquidityNextIndex(
@@ -353,6 +358,12 @@ export function tickArraysForSwap(args: {
       args.extensionState,
     );
   }
+
+  const tickArrays = await Promise.all(
+    tickArrayIndexes.map((tickArrayIndex) =>
+      deriveTickArray(args.pool, tickArrayIndex, programAddress),
+    ),
+  );
 
   return {
     tickArrays,

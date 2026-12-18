@@ -1,4 +1,3 @@
-import BN from "bn.js";
 import {
   MAX_SQRT_PRICE,
   MAX_TICK_ID,
@@ -6,13 +5,7 @@ import {
   MIN_TICK_ID,
 } from "../constants";
 import { PoolError } from "../errors";
-import {
-  safeMul,
-  toBigInt,
-  tryCastI32,
-  U128_MAX,
-  U128_MAX_BIGINT,
-} from "./safe_math";
+import { bitLength, safeMul, tryCastI32, U128_MAX } from "./safe_math";
 
 const LOG_B_2_X32 = 59543866431248n;
 const BIT_PRECISION = 14;
@@ -20,15 +13,14 @@ const LOG_B_P_ERR_MARGIN_LOWER_X64 = 184467440737095516n;
 const LOG_B_P_ERR_MARGIN_UPPER_X64 = 15793534762490258745n;
 
 // find T to satisfy: getSqrtPriceFromTickId(T) ≤ p < getSqrtPriceFromTickId(T+1)
-export function tickIdFromSqrtPrice(sqrtPrice: BN): number {
-  if (sqrtPrice.lt(MIN_SQRT_PRICE) || sqrtPrice.gt(MAX_SQRT_PRICE)) {
+export function tickIdFromSqrtPrice(sqrtPrice: bigint): number {
+  if (sqrtPrice < MIN_SQRT_PRICE || sqrtPrice > MAX_SQRT_PRICE) {
     throw PoolError.invalidParameters(
       "sqrtPrice must be in MIN_SQRT_PRICE..=MAX_SQRT_PRICE",
     );
   }
 
-  const sqrtPriceU128 = toBigInt(sqrtPrice);
-  const msb = sqrtPrice.bitLength() - 1;
+  const msb = bitLength(sqrtPrice) - 1;
   const log2pIntegerX32 = (BigInt(msb) - 64n) << 32n;
 
   let bit = 0x8000_0000_0000_0000n;
@@ -37,11 +29,11 @@ export function tickIdFromSqrtPrice(sqrtPrice: BN): number {
 
   let r =
     msb >= 64
-      ? sqrtPriceU128 >> BigInt(msb - 63)
-      : (sqrtPriceU128 << BigInt(63 - msb)) & U128_MAX_BIGINT;
+      ? sqrtPrice >> BigInt(msb - 63)
+      : (sqrtPrice << BigInt(63 - msb)) & U128_MAX;
 
   while (bit > 0n && precision < BIT_PRECISION) {
-    r = (r * r) & U128_MAX_BIGINT;
+    r = (r * r) & U128_MAX;
     const isRMoreThanTwo = Number(r >> 127n);
     r >>= BigInt(63 + isRMoreThanTwo);
     log2pFractionX64 += bit * BigInt(isRMoreThanTwo);
@@ -61,13 +53,13 @@ export function tickIdFromSqrtPrice(sqrtPrice: BN): number {
   }
 
   const actualHighPrice = getSqrtPriceFromTickId(tickHigh);
-  if (actualHighPrice.lte(sqrtPrice)) {
+  if (actualHighPrice <= sqrtPrice) {
     return tickHigh;
   }
   return tickLow;
 }
 
-export function getSqrtPriceFromTickId(tickId: number): BN {
+export function getSqrtPriceFromTickId(tickId: number): bigint {
   if (
     !Number.isInteger(tickId) ||
     tickId < MIN_TICK_ID ||
@@ -83,233 +75,228 @@ export function getSqrtPriceFromTickId(tickId: number): BN {
   return getSqrtPriceNegativeTick(tickId);
 }
 
-function getSqrtPricePositiveTick(tick: number): BN {
+function getSqrtPricePositiveTick(tick: number): bigint {
   let ratio =
-    tick & 1
-      ? new BN("79232123823359799118286999567")
-      : new BN("79228162514264337593543950336");
+    tick & 1 ? 79232123823359799118286999567n : 79228162514264337593543950336n;
 
   if (tick & 0x2) {
-    ratio = mulShift96(ratio, new BN("79236085330515764027303304731"));
+    ratio = mulShift96(ratio, 79236085330515764027303304731n);
   }
   if (tick < 0x4) {
-    return ratio.shrn(32);
+    return ratio >> 32n;
   }
   if (tick & 0x4) {
-    ratio = mulShift96(ratio, new BN("79244008939048815603706035061"));
+    ratio = mulShift96(ratio, 79244008939048815603706035061n);
   }
   if (tick < 0x8) {
-    return ratio.shrn(32);
+    return ratio >> 32n;
   }
   if (tick & 0x8) {
-    ratio = mulShift96(ratio, new BN("79259858533276714757314932305"));
+    ratio = mulShift96(ratio, 79259858533276714757314932305n);
   }
   if (tick < 0x10) {
-    return ratio.shrn(32);
+    return ratio >> 32n;
   }
   if (tick & 0x10) {
-    ratio = mulShift96(ratio, new BN("79291567232598584799939703904"));
+    ratio = mulShift96(ratio, 79291567232598584799939703904n);
   }
   if (tick < 0x20) {
-    return ratio.shrn(32);
+    return ratio >> 32n;
   }
   if (tick & 0x20) {
-    ratio = mulShift96(ratio, new BN("79355022692464371645785046466"));
+    ratio = mulShift96(ratio, 79355022692464371645785046466n);
   }
   if (tick < 0x40) {
-    return ratio.shrn(32);
+    return ratio >> 32n;
   }
   if (tick & 0x40) {
-    ratio = mulShift96(ratio, new BN("79482085999252804386437311141"));
+    ratio = mulShift96(ratio, 79482085999252804386437311141n);
   }
   if (tick < 0x80) {
-    return ratio.shrn(32);
+    return ratio >> 32n;
   }
   if (tick & 0x80) {
-    ratio = mulShift96(ratio, new BN("79736823300114093921829183326"));
+    ratio = mulShift96(ratio, 79736823300114093921829183326n);
   }
   if (tick < 0x100) {
-    return ratio.shrn(32);
+    return ratio >> 32n;
   }
   if (tick & 0x100) {
-    ratio = mulShift96(ratio, new BN("80248749790819932309965073892"));
+    ratio = mulShift96(ratio, 80248749790819932309965073892n);
   }
   if (tick < 0x200) {
-    return ratio.shrn(32);
+    return ratio >> 32n;
   }
   if (tick & 0x200) {
-    ratio = mulShift96(ratio, new BN("81282483887344747381513967011"));
+    ratio = mulShift96(ratio, 81282483887344747381513967011n);
   }
   if (tick < 0x400) {
-    return ratio.shrn(32);
+    return ratio >> 32n;
   }
   if (tick & 0x400) {
-    ratio = mulShift96(ratio, new BN("83390072131320151908154831281"));
+    ratio = mulShift96(ratio, 83390072131320151908154831281n);
   }
   if (tick < 0x800) {
-    return ratio.shrn(32);
+    return ratio >> 32n;
   }
   if (tick & 0x800) {
-    ratio = mulShift96(ratio, new BN("87770609709833776024991924138"));
+    ratio = mulShift96(ratio, 87770609709833776024991924138n);
   }
   if (tick < 0x1000) {
-    return ratio.shrn(32);
+    return ratio >> 32n;
   }
   if (tick & 0x1000) {
-    ratio = mulShift96(ratio, new BN("97234110755111693312479820773"));
+    ratio = mulShift96(ratio, 97234110755111693312479820773n);
   }
   if (tick < 0x2000) {
-    return ratio.shrn(32);
+    return ratio >> 32n;
   }
   if (tick & 0x2000) {
-    ratio = mulShift96(ratio, new BN("119332217159966728226237229890"));
+    ratio = mulShift96(ratio, 119332217159966728226237229890n);
   }
   if (tick < 0x4000) {
-    return ratio.shrn(32);
+    return ratio >> 32n;
   }
   if (tick & 0x4000) {
-    ratio = mulShift96(ratio, new BN("179736315981702064433883588727"));
+    ratio = mulShift96(ratio, 179736315981702064433883588727n);
   }
   if (tick < 0x8000) {
-    return ratio.shrn(32);
+    return ratio >> 32n;
   }
   if (tick & 0x8000) {
-    ratio = mulShift96(ratio, new BN("407748233172238350107850275304"));
+    ratio = mulShift96(ratio, 407748233172238350107850275304n);
   }
   if (tick < 0x10000) {
-    return ratio.shrn(32);
+    return ratio >> 32n;
   }
   if (tick & 0x10000) {
-    ratio = mulShift96(ratio, new BN("2098478828474011932436660412517"));
+    ratio = mulShift96(ratio, 2098478828474011932436660412517n);
   }
   if (tick < 0x20000) {
-    return ratio.shrn(32);
+    return ratio >> 32n;
   }
   if (tick & 0x20000) {
-    ratio = mulShift96(ratio, new BN("55581415166113811149459800483533"));
+    ratio = mulShift96(ratio, 55581415166113811149459800483533n);
   }
   if (tick < 0x40000) {
-    return ratio.shrn(32);
+    return ratio >> 32n;
   }
   if (tick & 0x40000) {
-    ratio = mulShift96(ratio, new BN("38992368544603139932233054999993551"));
+    ratio = mulShift96(ratio, 38992368544603139932233054999993551n);
   }
 
-  return ratio.shrn(32);
+  return ratio >> 32n;
 }
 
-function getSqrtPriceNegativeTick(tick: number): BN {
+function getSqrtPriceNegativeTick(tick: number): bigint {
   const absTick = Math.abs(tick);
 
-  let ratio =
-    absTick & 1
-      ? new BN("18445821805675392311")
-      : new BN("18446744073709551616");
+  let ratio = absTick & 1 ? 18445821805675392311n : 18446744073709551616n;
 
   if (absTick & 0x2) {
-    ratio = safeMul(ratio, new BN("18444899583751176498"), U128_MAX).shrn(64);
+    ratio = safeMul(ratio, 18444899583751176498n, U128_MAX) >> 64n;
   }
   if (absTick < 0x4) {
     return ratio;
   }
   if (absTick & 0x4) {
-    ratio = safeMul(ratio, new BN("18443055278223354162"), U128_MAX).shrn(64);
+    ratio = safeMul(ratio, 18443055278223354162n, U128_MAX) >> 64n;
   }
   if (absTick < 0x8) {
     return ratio;
   }
   if (absTick & 0x8) {
-    ratio = safeMul(ratio, new BN("18439367220385604838"), U128_MAX).shrn(64);
+    ratio = safeMul(ratio, 18439367220385604838n, U128_MAX) >> 64n;
   }
   if (absTick < 0x10) {
     return ratio;
   }
   if (absTick & 0x10) {
-    ratio = safeMul(ratio, new BN("18431993317065449817"), U128_MAX).shrn(64);
+    ratio = safeMul(ratio, 18431993317065449817n, U128_MAX) >> 64n;
   }
   if (absTick < 0x20) {
     return ratio;
   }
   if (absTick & 0x20) {
-    ratio = safeMul(ratio, new BN("18417254355718160513"), U128_MAX).shrn(64);
+    ratio = safeMul(ratio, 18417254355718160513n, U128_MAX) >> 64n;
   }
   if (absTick < 0x40) {
     return ratio;
   }
   if (absTick & 0x40) {
-    ratio = safeMul(ratio, new BN("18387811781193591352"), U128_MAX).shrn(64);
+    ratio = safeMul(ratio, 18387811781193591352n, U128_MAX) >> 64n;
   }
   if (absTick < 0x80) {
     return ratio;
   }
   if (absTick & 0x80) {
-    ratio = safeMul(ratio, new BN("18329067761203520168"), U128_MAX).shrn(64);
+    ratio = safeMul(ratio, 18329067761203520168n, U128_MAX) >> 64n;
   }
   if (absTick < 0x100) {
     return ratio;
   }
   if (absTick & 0x100) {
-    ratio = safeMul(ratio, new BN("18212142134806087854"), U128_MAX).shrn(64);
+    ratio = safeMul(ratio, 18212142134806087854n, U128_MAX) >> 64n;
   }
   if (absTick < 0x200) {
     return ratio;
   }
   if (absTick & 0x200) {
-    ratio = safeMul(ratio, new BN("17980523815641551639"), U128_MAX).shrn(64);
+    ratio = safeMul(ratio, 17980523815641551639n, U128_MAX) >> 64n;
   }
   if (absTick < 0x400) {
     return ratio;
   }
   if (absTick & 0x400) {
-    ratio = safeMul(ratio, new BN("17526086738831147013"), U128_MAX).shrn(64);
+    ratio = safeMul(ratio, 17526086738831147013n, U128_MAX) >> 64n;
   }
   if (absTick < 0x800) {
     return ratio;
   }
   if (absTick & 0x800) {
-    ratio = safeMul(ratio, new BN("16651378430235024244"), U128_MAX).shrn(64);
+    ratio = safeMul(ratio, 16651378430235024244n, U128_MAX) >> 64n;
   }
   if (absTick < 0x1000) {
     return ratio;
   }
   if (absTick & 0x1000) {
-    ratio = safeMul(ratio, new BN("15030750278693429944"), U128_MAX).shrn(64);
+    ratio = safeMul(ratio, 15030750278693429944n, U128_MAX) >> 64n;
   }
   if (absTick < 0x2000) {
     return ratio;
   }
   if (absTick & 0x2000) {
-    ratio = safeMul(ratio, new BN("12247334978882834399"), U128_MAX).shrn(64);
+    ratio = safeMul(ratio, 12247334978882834399n, U128_MAX) >> 64n;
   }
   if (absTick < 0x4000) {
     return ratio;
   }
   if (absTick & 0x4000) {
-    ratio = safeMul(ratio, new BN("8131365268884726200"), U128_MAX).shrn(64);
+    ratio = safeMul(ratio, 8131365268884726200n, U128_MAX) >> 64n;
   }
   if (absTick < 0x8000) {
     return ratio;
   }
   if (absTick & 0x8000) {
-    ratio = safeMul(ratio, new BN("3584323654723342297"), U128_MAX).shrn(64);
+    ratio = safeMul(ratio, 3584323654723342297n, U128_MAX) >> 64n;
   }
   if (absTick < 0x10000) {
     return ratio;
   }
   if (absTick & 0x10000) {
-    ratio = safeMul(ratio, new BN("696457651847595233"), U128_MAX).shrn(64);
+    ratio = safeMul(ratio, 696457651847595233n, U128_MAX) >> 64n;
   }
   if (absTick < 0x20000) {
     return ratio;
   }
   if (absTick & 0x20000) {
-    ratio = safeMul(ratio, new BN("26294789957452057"), U128_MAX).shrn(64);
+    ratio = safeMul(ratio, 26294789957452057n, U128_MAX) >> 64n;
   }
   if (absTick < 0x40000) {
     return ratio;
   }
   if (absTick & 0x40000) {
-    ratio = safeMul(ratio, new BN("37481735321082"), U128_MAX).shrn(64);
+    ratio = safeMul(ratio, 37481735321082n, U128_MAX) >> 64n;
   }
 
   return ratio;
@@ -317,6 +304,6 @@ function getSqrtPriceNegativeTick(tick: number): BN {
 
 // The program's u128 limb version wraps, but never for ticks in
 // 0..=MAX_TICK_ID, so the exact product gives the same result there.
-function mulShift96(n0: BN, n1: BN): BN {
-  return n0.mul(n1).shrn(96);
+function mulShift96(n0: bigint, n1: bigint): bigint {
+  return (n0 * n1) >> 96n;
 }

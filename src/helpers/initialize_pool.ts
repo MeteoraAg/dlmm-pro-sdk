@@ -1,4 +1,4 @@
-import type { Commitment, Connection, PublicKey } from "@solana/web3.js";
+import type { Address } from "@solana/kit";
 import {
   MAX_SQRT_PRICE,
   MIN_SQRT_PRICE,
@@ -12,6 +12,7 @@ import {
   getCurrentPointNumber,
   validateActivationCombination,
 } from "../activation";
+import type { InitializePoolWithDynamicParameters } from "../generated";
 import {
   tryCastActivationMode,
   tryCastActivationType,
@@ -22,16 +23,16 @@ import {
   ActivationMode,
   CollectFeeMode,
   PoolExtension,
-  type InitializePoolWithDynamicParameters,
+  type NullableOptions,
 } from "../types";
+import type { DlmmProRpc } from "./account_reads";
 import { isSupportExtension } from "./codec";
 import { validatePoolFeeParameters } from "./pool_fees";
 import { assertTickSpacing, isIntegerIn } from "./validation";
 
 export async function validateInitializePoolWithDynamicParameters(
-  connection: Connection,
-  parameters: InitializePoolWithDynamicParameters,
-  commitment?: Commitment,
+  rpc: DlmmProRpc,
+  parameters: NullableOptions<InitializePoolWithDynamicParameters>,
 ): Promise<void> {
   validatePoolFeeParameters(parameters.poolFees);
 
@@ -40,8 +41,8 @@ export async function validateInitializePoolWithDynamicParameters(
   tryCastCollectFeeMode(parameters.collectFeeMode);
 
   if (
-    parameters.initialSqrtPrice.lt(MIN_SQRT_PRICE) ||
-    parameters.initialSqrtPrice.gt(MAX_SQRT_PRICE)
+    parameters.initialSqrtPrice < MIN_SQRT_PRICE ||
+    parameters.initialSqrtPrice > MAX_SQRT_PRICE
   ) {
     throw PoolError.invalidParameters(
       "initialSqrtPrice must be in MIN_SQRT_PRICE..=MAX_SQRT_PRICE",
@@ -56,7 +57,7 @@ export async function validateInitializePoolWithDynamicParameters(
   }
 
   const activationType = tryCastActivationType(parameters.activationType);
-  if (parameters.activationPoint) {
+  if (parameters.activationPoint !== null) {
     tryCastU64(parameters.activationPoint);
   }
 
@@ -64,9 +65,8 @@ export async function validateInitializePoolWithDynamicParameters(
     isSupportExtension(parameters.extensions, PoolExtension.ActivationAccess)
   ) {
     const currentPoint = await getCurrentPointNumber(
-      connection,
+      rpc,
       parameters.activationType,
-      commitment,
     );
     const activationPoint = parameters.activationPoint ?? currentPoint;
     const poolActivation = parameters.poolActivation;
@@ -101,7 +101,7 @@ export async function validateInitializePoolWithDynamicParameters(
       activationPoint,
       currentPoint,
     );
-  } else if (parameters.activationPoint || parameters.poolActivation) {
+  } else if (parameters.activationPoint !== null || parameters.poolActivation) {
     throw PoolError.invalidParameters(
       "activationPoint and poolActivation require the ActivationAccess extension",
     );
@@ -110,12 +110,12 @@ export async function validateInitializePoolWithDynamicParameters(
 
 export function validatePoolInitializationWithCollectFeeMode(
   collectFeeMode: number,
-  tokenYMint: PublicKey,
-  tokenBadgeY: PublicKey | null | undefined,
+  tokenYMint: Address,
+  tokenBadgeY: Address | null | undefined,
 ): void {
   if (
     collectFeeMode === CollectFeeMode.OnlyY &&
-    !WHITELISTED_QUOTE_MINTS.some((mint) => mint.equals(tokenYMint)) &&
+    !WHITELISTED_QUOTE_MINTS.includes(tokenYMint) &&
     !tokenBadgeY
   ) {
     throw PoolError.invalidTokenBadge(

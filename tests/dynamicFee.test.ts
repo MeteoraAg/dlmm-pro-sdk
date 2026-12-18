@@ -1,5 +1,4 @@
-import { BN } from "@coral-xyz/anchor";
-import { PublicKey } from "@solana/web3.js";
+import type { Address } from "@solana/kit";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
   DlmmProClient,
@@ -10,7 +9,7 @@ import {
 } from "../src";
 import {
   createFundedMarket,
-  createSvmConnection,
+  createSvmRpc,
   defaultStaticConfigArgs,
   DYNAMIC_FEE_PARAMETERS,
   getTokenAmount,
@@ -24,11 +23,11 @@ import {
 
 const T0 = 1_755_000_000n;
 const RANGE: TickRange = { tickLowerId: -300, tickUpperId: 300 };
-const SIGNIFICANT_SWAP = new BN(100_000);
-const NEGLIGIBLE_SWAP = new BN(1_000);
+const SIGNIFICANT_SWAP = 100_000n;
+const NEGLIGIBLE_SWAP = 1_000n;
 
 type References = {
-  sqrtPriceReference: string;
+  sqrtPriceReference: bigint;
   lastReferenceTimestamp: bigint;
   lastSignificantSwapTimestamp: bigint;
   volatilityReference: number;
@@ -36,33 +35,29 @@ type References = {
 
 function references(pool: Pool): References {
   return {
-    sqrtPriceReference: pool.variableFee.sqrtPriceReference.toString(),
-    lastReferenceTimestamp: BigInt(
-      pool.variableFee.lastReferenceTimestamp.toString(),
-    ),
-    lastSignificantSwapTimestamp: BigInt(
-      pool.variableFee.lastSignificantSwapTimestamp.toString(),
-    ),
+    sqrtPriceReference: pool.variableFee.sqrtPriceReference,
+    lastReferenceTimestamp: pool.variableFee.lastReferenceTimestamp,
+    lastSignificantSwapTimestamp: pool.variableFee.lastSignificantSwapTimestamp,
     volatilityReference: pool.variableFee.volatilityReference,
   };
 }
 
 describe("dynamic fee regimes", () => {
   const svm = initializeSVM();
-  const client = new DlmmProClient(createSvmConnection(svm));
+  const client = new DlmmProClient(createSvmRpc(svm));
 
   let market: Market;
-  let pool: PublicKey;
+  let pool: Address;
   let now = T0;
 
   beforeAll(async () => {
     warpToTime(svm, now);
-    market = await createFundedMarket({ svm, client });
+    market = await createFundedMarket({ svm });
     const configArgs = defaultStaticConfigArgs();
     configArgs.poolFees.dynamicFeeParameter = DYNAMIC_FEE_PARAMETERS;
     pool = await initializeStaticPool(svm, client, market, { configArgs });
     await openFundedPosition(svm, client, market, pool, [RANGE], {
-      maxAmount: new BN(2_000_000),
+      maxAmount: 2_000_000n,
     });
   });
 
@@ -71,15 +66,15 @@ describe("dynamic fee regimes", () => {
     warpToTime(svm, now);
   }
 
-  async function swapMatchingQuote(inputAmount: BN, swapForY: boolean) {
+  async function swapMatchingQuote(inputAmount: bigint, swapForY: boolean) {
     const { quote, tickArrays, tickArrayBitmapExtension } =
       await client.pool.quoteExactIn({
         pool,
         inputAmount,
         swapForY,
-        swapper: market.swapper.publicKey,
+        swapper: market.swapper.address,
       });
-    expect(quote.amountLeft.toString()).toBe("0");
+    expect(quote.amountLeft).toBe(0n);
 
     const [inAccount, outAccount] = swapForY
       ? [market.swapperTokenX, market.swapperTokenY]
@@ -88,13 +83,13 @@ describe("dynamic fee regimes", () => {
     const outBefore = getTokenAmount(svm, outAccount);
     const before = await client.state.fetchPool(pool);
 
-    const { tx } = await client.pool.swap({
+    const { instructions } = await client.pool.swap({
       pool,
       tokenXMint: market.tokenXMint,
       tokenYMint: market.tokenYMint,
       userTokenIn: inAccount,
       userTokenOut: outAccount,
-      user: market.swapper.publicKey,
+      user: market.swapper,
       swapForY,
       parameters: {
         inputAmount,
@@ -103,38 +98,38 @@ describe("dynamic fee regimes", () => {
       tickArrays,
       tickArrayBitmapExtension,
     });
-    sendTransaction(svm, tx, [market.swapper]);
+    await sendTransaction(svm, instructions, market.swapper);
     const after = await client.state.fetchPool(pool);
 
     expect({
-      paid: inBefore.sub(getTokenAmount(svm, inAccount)).toString(),
-      received: getTokenAmount(svm, outAccount).sub(outBefore).toString(),
-      sqrtPrice: after.sqrtPrice.toString(),
+      paid: inBefore - getTokenAmount(svm, inAccount),
+      received: getTokenAmount(svm, outAccount) - outBefore,
+      sqrtPrice: after.sqrtPrice,
       tickCurrentId: after.tickCurrentId,
-      liquidity: after.liquidity.toString(),
-      protocolFee: after.protocolFeeX
-        .sub(before.protocolFeeX)
-        .add(after.protocolFeeY.sub(before.protocolFeeY))
-        .toString(),
+      liquidity: after.liquidity,
+      protocolFee:
+        after.protocolFeeX -
+        before.protocolFeeX +
+        (after.protocolFeeY - before.protocolFeeY),
     }).toEqual({
-      paid: inputAmount.toString(),
-      received: quote.transferFeeExcludedOutAmount.toString(),
-      sqrtPrice: quote.nextSqrtPrice.toString(),
+      paid: inputAmount,
+      received: quote.transferFeeExcludedOutAmount,
+      sqrtPrice: quote.nextSqrtPrice,
       tickCurrentId: quote.nextTickId,
-      liquidity: quote.nextLiquidity.toString(),
-      protocolFee: quote.protocolFee.toString(),
+      liquidity: quote.nextLiquidity,
+      protocolFee: quote.protocolFee,
     });
     return { quote, before, after };
   }
 
   it("starts the references on the first swap", async () => {
     const { before, after } = await swapMatchingQuote(SIGNIFICANT_SWAP, true);
-    expect(before.variableFee.lastReferenceTimestamp.isZero()).toBe(true);
+    expect(before.variableFee.lastReferenceTimestamp).toBe(0n);
     expect(before.tickCurrentId - after.tickCurrentId).toBeGreaterThanOrEqual(
       DYNAMIC_FEE_PARAMETERS.minDeltaTickForSignificantSwap,
     );
     expect(references(after)).toEqual({
-      sqrtPriceReference: before.sqrtPrice.toString(),
+      sqrtPriceReference: before.sqrtPrice,
       lastReferenceTimestamp: now,
       lastSignificantSwapTimestamp: now,
       volatilityReference: 0,
@@ -151,7 +146,7 @@ describe("dynamic fee regimes", () => {
     expect(after.variableFee.volatilityAccumulator).toBeGreaterThan(
       before.variableFee.volatilityAccumulator,
     );
-    expect(quote.mmFee.gt(new BN(0))).toBe(true);
+    expect(quote.mmFee > 0n).toBe(true);
   });
 
   it("records only swaps that move the price by the significant delta", async () => {
@@ -181,7 +176,7 @@ describe("dynamic fee regimes", () => {
     );
     expect(decayed).toBeGreaterThan(0);
     expect(references(after)).toEqual({
-      sqrtPriceReference: before.sqrtPrice.toString(),
+      sqrtPriceReference: before.sqrtPrice,
       lastReferenceTimestamp: now,
       lastSignificantSwapTimestamp: now,
       volatilityReference: decayed,
@@ -195,7 +190,7 @@ describe("dynamic fee regimes", () => {
     const { before, after } = await swapMatchingQuote(SIGNIFICANT_SWAP, false);
     expect(before.variableFee.volatilityReference).toBeGreaterThan(0);
     expect(references(after)).toEqual({
-      sqrtPriceReference: before.sqrtPrice.toString(),
+      sqrtPriceReference: before.sqrtPrice,
       lastReferenceTimestamp: now,
       lastSignificantSwapTimestamp: now,
       volatilityReference: 0,
@@ -203,14 +198,14 @@ describe("dynamic fee regimes", () => {
   });
 
   it("resets the references once they are older than the maximum age", async () => {
-    advance(MAX_REFERENCE_AGE.toNumber() + 1);
+    advance(Number(MAX_REFERENCE_AGE) + 1);
 
     const { before, after } = await swapMatchingQuote(SIGNIFICANT_SWAP, true);
-    expect(
-      now - BigInt(before.variableFee.lastReferenceTimestamp.toString()),
-    ).toBe(BigInt(MAX_REFERENCE_AGE.toNumber() + 1));
+    expect(now - before.variableFee.lastReferenceTimestamp).toBe(
+      MAX_REFERENCE_AGE + 1n,
+    );
     expect(references(after)).toEqual({
-      sqrtPriceReference: before.sqrtPrice.toString(),
+      sqrtPriceReference: before.sqrtPrice,
       lastReferenceTimestamp: now,
       lastSignificantSwapTimestamp: now,
       volatilityReference: 0,

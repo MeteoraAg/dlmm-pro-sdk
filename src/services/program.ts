@@ -1,82 +1,116 @@
-import type { Program } from "@coral-xyz/anchor";
 import {
-  createAssociatedTokenAccountIdempotentInstruction,
-  getAssociatedTokenAddressSync,
-  unpackAccount,
-} from "@solana/spl-token";
-import type {
-  AccountMeta,
-  Commitment,
-  Connection,
-  PublicKey,
-  TransactionInstruction,
-} from "@solana/web3.js";
-import type BN from "bn.js";
+  fetchEncodedAccounts,
+  type AccountMeta,
+  type Address,
+  type Instruction,
+  type TransactionSigner,
+} from "@solana/kit";
+import {
+  getCreateAssociatedTokenIdempotentInstruction,
+  getTokenDecoder,
+} from "@solana-program/token-2022";
 import type { DlmmProClientContext } from "../dlmm_pro";
 import {
+  getRefreshFeesAndRewardsInstruction,
+  type Pool,
+  type RemainingAccountsInfo,
+  type TickArrayBitmapExtension,
+  type TickRange,
+} from "../generated";
+import {
+  readClock,
+  transferFeeMintReader,
+  type DlmmProRpc,
+  type TransferFeeMintReader,
+} from "../helpers/account_reads";
+import {
+  deriveEventAuthority,
   deriveOracle,
   derivePoolAuthority,
   derivePosition,
   deriveReserve,
   deriveTickArrayBitmapExtension,
+} from "../helpers/pda";
+import { withRemainingAccounts } from "../helpers/remaining_accounts";
+import { tickArrayRemainingAccounts } from "../helpers/tick_array";
+import {
+  findAssociatedTokenAccount,
   getTokenProgram,
   isNativeSol,
-  readClock,
   readTokenAccountMint,
-  resolveInstructionHooks,
   resolveTokenProgram,
-  tickArrayRemainingAccounts,
-  transferFeeMintReader,
   unwrapSOLInstruction,
   wrapSOLInstruction,
-  type TransferFeeMintReader,
+} from "../helpers/token";
+import {
+  resolveInstructionHooks,
   type TransferHookLeg,
-} from "../helpers";
-import type { DlmmPro } from "../idl/dlmm-pro/dlmm_pro";
-import { tickArraysForSwap } from "../quote";
-import type {
-  DecodedPoolExtensions,
-  Pool,
-  TickArrayBitmapExtension,
-  TickRange,
-} from "../types";
+} from "../helpers/transfer_hook";
+import { tickArraysForSwap, type QuoteExactInParams } from "../quote";
+import type { DecodedPoolExtensions } from "../types";
 import type { StateService } from "./state";
 
-export class DlmmProProgram {
-  protected readonly program: Program<DlmmPro>;
-  protected readonly connection: Connection;
-  protected readonly commitment: Commitment;
-  protected readonly state: StateService;
+type ProgramAccounts = {
+  poolAuthority: Address;
+  eventAuthority: Address;
+  program: Address;
+};
 
-  protected get programId(): PublicKey {
-    return this.program.programId;
-  }
+type SwapAccounts = ProgramAccounts & {
+  pool: Address;
+  reserveX: Address;
+  reserveY: Address;
+  userTokenIn: Address;
+  userTokenOut: Address;
+  referral?: Address;
+  tokenXMint: Address;
+  tokenYMint: Address;
+  oracle: Address;
+  user: TransactionSigner;
+  tokenXProgram: Address;
+  tokenYProgram: Address;
+};
+
+export class DlmmProProgram {
+  protected readonly rpc: DlmmProRpc;
+  protected readonly programAddress: Address;
+  protected readonly state: StateService;
+  private derivedProgramAccounts?: Promise<ProgramAccounts>;
 
   constructor(client: DlmmProClientContext) {
-    this.program = client.program;
-    this.connection = client.connection;
-    this.commitment = client.commitment;
+    this.rpc = client.rpc;
+    this.programAddress = client.programAddress;
     this.state = client.state;
+  }
+
+  /** The accounts every instruction takes that depend only on the program, derived once. */
+  protected programAccounts(): Promise<ProgramAccounts> {
+    this.derivedProgramAccounts ??= Promise.all([
+      derivePoolAuthority(this.programAddress),
+      deriveEventAuthority(this.programAddress),
+    ]).then(([poolAuthority, eventAuthority]) => ({
+      poolAuthority,
+      eventAuthority,
+      program: this.programAddress,
+    }));
+    return this.derivedProgramAccounts;
   }
 
   /** Each token's `account`, or the owner's associated token account. */
   protected resolveTokenAccounts(
-    owner: PublicKey,
+    owner: Address,
     tokens: readonly {
-      mint: PublicKey;
-      tokenProgram: PublicKey;
-      account?: PublicKey;
+      mint: Address;
+      tokenProgram: Address;
+      account?: Address;
     }[],
-  ): PublicKey[] {
-    return tokens.map(
-      (token) =>
-        token.account ??
-        getAssociatedTokenAddressSync(
-          token.mint,
-          owner,
-          true,
-          token.tokenProgram,
-        ),
+  ): Promise<Address[]> {
+    return Promise.all(
+      tokens.map(
+        (token) =>
+          token.account ??
+          findAssociatedTokenAccount(token.mint, owner, token.tokenProgram),
+      ),
     );
   }
 
@@ -87,100 +121,97 @@ export class DlmmProProgram {
    * after, both of which need the owner to sign.
    */
   protected async prepareTokenAccounts(params: {
-    payer: PublicKey;
-    owner: PublicKey;
-    /** Defaults to true; a delegate withdrawing to the owner leaves wrapped SOL in place. */
-    ownerSigns?: boolean;
+    payer: TransactionSigner;
+    /** An address when the owner does not sign: a delegate withdrawing to the owner leaves wrapped SOL in place. */
+    owner: TransactionSigner | Address;
     tokens: readonly {
-      mint: PublicKey;
-      tokenProgram: PublicKey;
-      account?: PublicKey;
-      wrapAmount?: BN | null;
+      mint: Address;
+      tokenProgram: Address;
+      account?: Address;
+      wrapAmount?: bigint | null;
     }[];
   }): Promise<{
-    preInstructions: TransactionInstruction[];
-    postInstructions: TransactionInstruction[];
+    preInstructions: Instruction[];
+    postInstructions: Instruction[];
   }> {
-    const tokens = params.tokens.map((token) => {
-      const ata = getAssociatedTokenAddressSync(
-        token.mint,
-        params.owner,
-        true,
-        token.tokenProgram,
-      );
-      const account = token.account ?? ata;
-      return { ...token, account, isAta: account.equals(ata) };
-    });
+    const [owner, ownerSigner] =
+      typeof params.owner === "string"
+        ? [params.owner, null]
+        : [params.owner.address, params.owner];
+    const tokens = await Promise.all(
+      params.tokens.map(async (token) => {
+        const ata = await findAssociatedTokenAccount(
+          token.mint,
+          owner,
+          token.tokenProgram,
+        );
+        const account = token.account ?? ata;
+        return { ...token, account, isAta: account === ata };
+      }),
+    );
     const atas = tokens.filter((token) => token.isAta);
-    const ataInfos =
+    const ataAccounts =
       atas.length === 0
         ? []
-        : await this.connection.getMultipleAccountsInfo(
+        : await fetchEncodedAccounts(
+            this.rpc,
             atas.map((token) => token.account),
-            this.commitment,
           );
 
-    const preInstructions: TransactionInstruction[] = [];
-    const postInstructions: TransactionInstruction[] = [];
-    atas.forEach((token, index) => {
-      const info = ataInfos[index];
-      if (!info) {
+    const preInstructions: Instruction[] = [];
+    const postInstructions: Instruction[] = [];
+    for (const [index, token] of atas.entries()) {
+      const account = ataAccounts[index];
+      if (!account.exists) {
         preInstructions.push(
-          createAssociatedTokenAccountIdempotentInstruction(
-            params.payer,
-            token.account,
-            params.owner,
-            token.mint,
-            token.tokenProgram,
-          ),
+          getCreateAssociatedTokenIdempotentInstruction({
+            payer: params.payer,
+            ata: token.account,
+            owner,
+            mint: token.mint,
+            tokenProgram: token.tokenProgram,
+          }),
         );
       }
-      if (!isNativeSol(token.mint) || params.ownerSigns === false) {
-        return;
+      if (!isNativeSol(token.mint) || !ownerSigner) {
+        continue;
       }
-      const balance = info
-        ? unpackAccount(token.account, info, token.tokenProgram).amount
+      const balance = account.exists
+        ? getTokenDecoder().decode(account.data).amount
         : 0n;
-      const wanted = BigInt(token.wrapAmount?.toString() ?? 0);
+      const wanted = token.wrapAmount ?? 0n;
       if (wanted > balance) {
         preInstructions.push(
-          ...wrapSOLInstruction(params.owner, token.account, wanted - balance),
+          ...wrapSOLInstruction(ownerSigner, token.account, wanted - balance),
         );
       }
-      postInstructions.push(unwrapSOLInstruction(params.owner));
-    });
+      postInstructions.push(await unwrapSOLInstruction(ownerSigner));
+    }
     return { preInstructions, postInstructions };
   }
 
   protected async tokenProgramFor(
-    mint: PublicKey,
-    explicit?: PublicKey,
-  ): Promise<PublicKey> {
-    return (
-      explicit ?? resolveTokenProgram(this.connection, mint, this.commitment)
-    );
+    mint: Address,
+    explicit?: Address,
+  ): Promise<Address> {
+    return explicit ?? resolveTokenProgram(this.rpc, mint);
   }
 
   protected async referralHook(
-    pool: PublicKey,
-    referral: PublicKey | null | undefined,
+    pool: Address,
+    referral: Address | null | undefined,
     metas: AccountMeta[] | undefined,
   ): Promise<{ metas?: AccountMeta[]; leg?: TransferHookLeg }> {
     if (!referral || metas !== undefined) {
       return { metas };
     }
-    const mint = await readTokenAccountMint(
-      this.connection,
-      referral,
-      this.commitment,
-    );
+    const mint = await readTokenAccountMint(this.rpc, referral);
+    const [source, { poolAuthority }] = await Promise.all([
+      deriveReserve(mint, pool, this.programAddress),
+      this.programAccounts(),
+    ]);
     return {
-      leg: {
-        mint,
-        source: deriveReserve(mint, pool, this.programId),
-        destination: referral,
-        authority: derivePoolAuthority(this.programId),
-      },
+      leg: { mint, source, destination: referral, authority: poolAuthority },
     };
   }
 
@@ -190,20 +221,20 @@ export class DlmmProProgram {
    */
   protected async swapAccounts(
     params: {
-      pool: PublicKey;
-      tokenXMint: PublicKey;
-      tokenYMint: PublicKey;
-      user: PublicKey;
+      pool: Address;
+      tokenXMint: Address;
+      tokenYMint: Address;
+      user: TransactionSigner;
       /** Pays for a missing associated token account; defaults to the user. */
-      payer?: PublicKey;
+      payer?: TransactionSigner;
       swapForY: boolean;
       /** Native SOL the input account is topped up to. */
-      wrapAmount: BN;
-      userTokenIn?: PublicKey;
-      userTokenOut?: PublicKey;
-      tokenXProgram?: PublicKey;
-      tokenYProgram?: PublicKey;
-      referral?: PublicKey | null;
+      wrapAmount: bigint;
+      userTokenIn?: Address;
+      userTokenOut?: Address;
+      tokenXProgram?: Address;
+      tokenYProgram?: Address;
+      referral?: Address | null;
       transferHookX?: AccountMeta[];
       transferHookY?: AccountMeta[];
       /** What `referralHook` resolved for the referral account. */
@@ -212,18 +243,21 @@ export class DlmmProProgram {
       readMint?: TransferFeeMintReader;
     },
     pool: Pool,
-  ) {
-    const poolAuthority = derivePoolAuthority(this.programId);
-    const reserveX = deriveReserve(
-      params.tokenXMint,
-      params.pool,
-      this.programId,
-    );
-    const reserveY = deriveReserve(
-      params.tokenYMint,
-      params.pool,
-      this.programId,
-    );
+  ): Promise<{
+    preInstructions: Instruction[];
+    postInstructions: Instruction[];
+    remainingAccountsInfo: RemainingAccountsInfo;
+    remainingAccounts: AccountMeta[];
+    accounts: SwapAccounts;
+  }> {
+    const [programAccounts, reserveX, reserveY, oracle] = await Promise.all([
+      this.programAccounts(),
+      deriveReserve(params.tokenXMint, params.pool, this.programAddress),
+      deriveReserve(params.tokenYMint, params.pool, this.programAddress),
+      deriveOracle(params.pool, this.programAddress),
+    ]);
+    const { poolAuthority } = programAccounts;
+    const user = params.user.address;
     const xIsInput = params.swapForY;
     const tokenXProgram =
       params.tokenXProgram ?? getTokenProgram(pool.tokenXFlag);
@@ -242,8 +276,8 @@ export class DlmmProProgram {
         account: params.userTokenOut,
       },
     ];
-    const [userTokenIn, userTokenOut] = this.resolveTokenAccounts(
-      params.user,
+    const [userTokenIn, userTokenOut] = await this.resolveTokenAccounts(
+      user,
       tokens,
     );
     const [{ preInstructions, postInstructions }, hooks] = await Promise.all([
@@ -253,8 +287,7 @@ export class DlmmProProgram {
         tokens,
       }),
       resolveInstructionHooks(
-        this.connection,
-        this.commitment,
+        this.rpc,
         {
           transferHookX: {
             metas: params.transferHookX,
@@ -262,7 +295,7 @@ export class DlmmProProgram {
               mint: params.tokenXMint,
               source: xIsInput ? userTokenIn : reserveX,
               destination: xIsInput ? reserveX : userTokenOut,
-              authority: xIsInput ? params.user : poolAuthority,
+              authority: xIsInput ? user : poolAuthority,
             },
           },
           transferHookY: {
@@ -271,7 +304,7 @@ export class DlmmProProgram {
               mint: params.tokenYMint,
               source: xIsInput ? reserveY : userTokenIn,
               destination: xIsInput ? userTokenOut : reserveY,
-              authority: xIsInput ? poolAuthority : params.user,
+              authority: xIsInput ? poolAuthority : user,
             },
           },
           transferHookReferral: params.referralHook ?? {},
@@ -286,15 +319,16 @@ export class DlmmProProgram {
       remainingAccountsInfo: hooks.remainingAccountsInfo,
       remainingAccounts: hooks.remainingAccounts,
       accounts: {
+        ...programAccounts,
         pool: params.pool,
         reserveX,
         reserveY,
         userTokenIn,
         userTokenOut,
-        referral: params.referral ?? null,
+        referral: params.referral ?? undefined,
         tokenXMint: params.tokenXMint,
         tokenYMint: params.tokenYMint,
-        oracle: deriveOracle(params.pool, this.programId),
+        oracle,
         user: params.user,
         tokenXProgram,
         tokenYProgram,
@@ -308,12 +342,12 @@ export class DlmmProProgram {
    */
   protected async fetchQuoteParams(
     params: {
-      pool: PublicKey;
-      inputAmount: BN;
+      pool: Address;
+      inputAmount: bigint;
       swapForY: boolean;
       tickIdLimit?: number | null;
       hasReferral?: boolean;
-      swapper?: PublicKey | null;
+      swapper?: Address | null;
       maxTickArrays?: number;
     },
     poolAccounts: {
@@ -321,31 +355,39 @@ export class DlmmProProgram {
       extensions: DecodedPoolExtensions;
       tickArrayBitmapExtension: TickArrayBitmapExtension | null;
     },
-  ) {
+  ): Promise<{
+    quoteParams: QuoteExactInParams;
+    tickArrays: Address[];
+    tickArrayBitmapExtension: Address | null;
+  }> {
     const { swapForY } = params;
     const {
       pool,
       extensions,
       tickArrayBitmapExtension: extensionState,
     } = poolAccounts;
-    const readMint = transferFeeMintReader(this.connection, this.commitment);
-    const selection = tickArraysForSwap({
+    const readMint = transferFeeMintReader(this.rpc);
+    const selection = await tickArraysForSwap({
       pool: params.pool,
       poolState: pool,
       extensionState,
       swapForY,
       tickIdLimit: params.tickIdLimit,
       maxTickArrays: params.maxTickArrays,
-      programId: this.programId,
+      programAddress: this.programAddress,
     });
-    const [tickArrays, inputMint, outputMint, clock] = await Promise.all([
-      this.state.fetchTickArraysWithTicks(selection.tickArrays, {
-        withReward: extensions.rewards !== undefined,
-      }),
-      readMint(swapForY ? pool.tokenXMint : pool.tokenYMint),
-      readMint(swapForY ? pool.tokenYMint : pool.tokenXMint),
-      readClock(this.connection, this.commitment),
-    ]);
+    const [tickArrays, inputMint, outputMint, clock, tickArrayBitmapExtension] =
+      await Promise.all([
+        this.state.fetchTickArraysWithTicks(selection.tickArrays, {
+          withReward: extensions.rewards !== undefined,
+        }),
+        readMint(swapForY ? pool.tokenXMint : pool.tokenYMint),
+        readMint(swapForY ? pool.tokenYMint : pool.tokenXMint),
+        readClock(this.rpc),
+        selection.requiresBitmapExtension
+          ? deriveTickArrayBitmapExtension(params.pool, this.programAddress)
+          : null,
+      ]);
 
     return {
       quoteParams: {
@@ -369,41 +411,46 @@ export class DlmmProProgram {
         outputMint,
       },
       tickArrays: selection.tickArrays,
-      tickArrayBitmapExtension: selection.requiresBitmapExtension
-        ? deriveTickArrayBitmapExtension(params.pool, this.programId)
-        : null,
+      tickArrayBitmapExtension,
     };
   }
 
-  protected refreshFeesAndRewardsIx(params: {
-    pool: PublicKey;
-    nftMint: PublicKey;
-    nftAccount: PublicKey;
-    signer: PublicKey;
-    bitmap: BN;
+  protected async refreshFeesAndRewardsIx(params: {
+    pool: Address;
+    nftMint: Address;
+    nftAccount: Address;
+    signer: TransactionSigner;
+    bitmap: bigint;
     tickRanges: TickRange[];
     tickSpacing: number;
-  }): Promise<TransactionInstruction> {
-    return this.program.methods
-      .refreshFeesAndRewards(params.bitmap)
-      .accountsPartial({
-        pool: params.pool,
-        position: derivePosition(params.nftMint, this.programId),
-        nftAccount: params.nftAccount,
-        signer: params.signer,
-      })
-      .remainingAccounts(
-        // Slots without liquidity are skipped before their ticks are read.
-        params.tickRanges.length === 0
-          ? []
-          : tickArrayRemainingAccounts(
-              params.pool,
-              params.tickRanges,
-              params.tickSpacing,
-              false,
-              this.programId,
-            ),
-      )
-      .instruction();
+  }): Promise<Instruction> {
+    const [programAccounts, position, remainingAccounts] = await Promise.all([
+      this.programAccounts(),
+      derivePosition(params.nftMint, this.programAddress),
+      // Slots without liquidity are skipped before their ticks are read.
+      params.tickRanges.length === 0
+        ? []
+        : tickArrayRemainingAccounts(
+            params.pool,
+            params.tickRanges,
+            params.tickSpacing,
+            false,
+            this.programAddress,
+          ),
+    ]);
+    return withRemainingAccounts(
+      getRefreshFeesAndRewardsInstruction(
+        {
+          ...programAccounts,
+          pool: params.pool,
+          position,
+          nftAccount: params.nftAccount,
+          signer: params.signer,
+          bitmap: params.bitmap,
+        },
+        { programAddress: this.programAddress },
+      ),
+      remainingAccounts,
+    );
   }
 }

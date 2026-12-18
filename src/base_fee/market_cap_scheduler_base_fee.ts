@@ -1,11 +1,12 @@
-import BN from "bn.js";
+import type { ReadonlyUint8Array } from "@solana/kit";
 import { MAX_BASIS_POINT } from "../constants";
 import { PoolError } from "../errors";
 import {
+  decodePodUint,
   encodePodU16,
   encodePodU32,
   encodePodU64,
-  toPodBuffer,
+  toPodBytes,
 } from "../helpers/pod";
 import { baseFeeNumeratorByPeriod } from "../math/base_fee_math";
 import {
@@ -17,42 +18,39 @@ import {
   U64_MAX,
   U256_MAX,
 } from "../math/safe_math";
-import {
-  BaseFeeMode,
-  type BaseFeeConfig,
-  type BaseFeeConfigParameters,
-} from "../types";
+import type { BaseFeeConfig, BaseFeeConfigParameters } from "../generated";
+import { BaseFeeMode } from "../types";
 import { getSchedulerFeeNumerators } from "./fee_bps";
 import { validateFeeBounds, validateSchedulerFields } from "./fee_bounds";
 
 export type PodAlignedFeeMarketCapScheduler = {
   baseFeeMode: number;
-  cliffFeeNumerator: BN;
-  reductionFactor: BN;
+  cliffFeeNumerator: bigint;
+  reductionFactor: bigint;
   sqrtPriceStepBps: number;
   schedulerExpirationDuration: number;
   numberOfPeriod: number;
-  padding: number[];
+  padding: ReadonlyUint8Array;
 };
 
 export function decodePodAlignedFeeMarketCapScheduler(
   baseFee: BaseFeeConfig,
 ): PodAlignedFeeMarketCapScheduler {
-  const data = toPodBuffer(baseFee.data, 31);
+  const data = toPodBytes(baseFee.data, 31);
   return {
     baseFeeMode: baseFee.baseFeeMode,
-    cliffFeeNumerator: new BN(data.subarray(0, 8), "le"),
-    reductionFactor: new BN(data.subarray(8, 16), "le"),
-    sqrtPriceStepBps: data.readUInt32LE(16),
-    schedulerExpirationDuration: data.readUInt32LE(20),
-    numberOfPeriod: data.readUInt16LE(24),
-    padding: [...data.subarray(26, 31)],
+    cliffFeeNumerator: decodePodUint(data.subarray(0, 8)),
+    reductionFactor: decodePodUint(data.subarray(8, 16)),
+    sqrtPriceStepBps: Number(decodePodUint(data.subarray(16, 20))),
+    schedulerExpirationDuration: Number(decodePodUint(data.subarray(20, 24))),
+    numberOfPeriod: Number(decodePodUint(data.subarray(24, 26))),
+    padding: data.subarray(26, 31),
   };
 }
 
 export type MarketCapSchedulerParams = {
-  cliffFeeNumerator: BN | number;
-  reductionFactor: BN | number;
+  cliffFeeNumerator: bigint | number;
+  reductionFactor: bigint | number;
   sqrtPriceStepBps: number;
   schedulerExpirationDuration: number;
   numberOfPeriod: number;
@@ -60,8 +58,8 @@ export type MarketCapSchedulerParams = {
 
 export function encodeMarketCapSchedulerBaseFeeData(
   params: MarketCapSchedulerParams,
-): number[] {
-  const buf = Buffer.alloc(31);
+): Uint8Array {
+  const buf = new Uint8Array(31);
   buf.set(encodePodU64(params.cliffFeeNumerator, "cliffFeeNumerator"), 0);
   buf.set(encodePodU64(params.reductionFactor, "reductionFactor"), 8);
   buf.set(encodePodU32(params.sqrtPriceStepBps, "sqrtPriceStepBps"), 16);
@@ -73,30 +71,30 @@ export function encodeMarketCapSchedulerBaseFeeData(
     20,
   );
   buf.set(encodePodU16(params.numberOfPeriod, "numberOfPeriod"), 24);
-  return Array.from(buf);
+  return buf;
 }
 
 function getPassedPeriod(
   inner: PodAlignedFeeMarketCapScheduler,
-  currentPoint: BN,
-  activationPoint: BN,
-  initSqrtPrice: BN,
-  currentSqrtPrice: BN,
+  currentPoint: bigint,
+  activationPoint: bigint,
+  initSqrtPrice: bigint,
+  currentSqrtPrice: bigint,
 ): number {
   const schedulerExpirationPoint = safeAdd(
     activationPoint,
-    new BN(inner.schedulerExpirationDuration),
+    BigInt(inner.schedulerExpirationDuration),
     U64_MAX,
   );
 
   if (
-    currentPoint.gt(schedulerExpirationPoint) ||
-    currentPoint.lt(activationPoint)
+    currentPoint > schedulerExpirationPoint ||
+    currentPoint < activationPoint
   ) {
     return inner.numberOfPeriod;
   }
 
-  if (currentSqrtPrice.lte(initSqrtPrice)) {
+  if (currentSqrtPrice <= initSqrtPrice) {
     return 0;
   }
 
@@ -104,17 +102,17 @@ function getPassedPeriod(
     safeDiv(
       safeMul(
         safeSub(currentSqrtPrice, initSqrtPrice, U256_MAX),
-        new BN(MAX_BASIS_POINT),
+        BigInt(MAX_BASIS_POINT),
         U256_MAX,
       ),
       initSqrtPrice,
       U256_MAX,
     ),
-    new BN(inner.sqrtPriceStepBps),
+    BigInt(inner.sqrtPriceStepBps),
     U256_MAX,
   );
 
-  if (passedPeriod.gtn(inner.numberOfPeriod)) {
+  if (passedPeriod > BigInt(inner.numberOfPeriod)) {
     return inner.numberOfPeriod;
   }
 
@@ -134,7 +132,7 @@ export class FeeMarketCapScheduler {
     );
   }
 
-  getBaseFeeNumeratorByPeriod(period: number): BN {
+  getBaseFeeNumeratorByPeriod(period: number): bigint {
     return baseFeeNumeratorByPeriod(
       this.inner.baseFeeMode === BaseFeeMode.MarketCapSchedulerLinear,
       this.inner.cliffFeeNumerator,
@@ -160,11 +158,11 @@ export class FeeMarketCapScheduler {
   }
 
   getBaseFeeNumerator(
-    currentPoint: BN,
-    activationPoint: BN,
-    initSqrtPrice: BN,
-    currentSqrtPrice: BN,
-  ): BN {
+    currentPoint: bigint,
+    activationPoint: bigint,
+    initSqrtPrice: bigint,
+    currentSqrtPrice: bigint,
+  ): bigint {
     const period = getPassedPeriod(
       this.inner,
       currentPoint,

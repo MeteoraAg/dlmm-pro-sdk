@@ -1,16 +1,16 @@
+import { lamports, none, some, type Account } from "@solana/kit";
 import {
-  ExtensionType,
-  TRANSFER_FEE_CONFIG_SIZE,
-  TransferFeeConfigLayout,
+  decodeMint,
+  getMintEncoder,
+  TOKEN_2022_PROGRAM_ADDRESS,
   type Mint,
-} from "@solana/spl-token";
-import { PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
+} from "@solana-program/token-2022";
 import Decimal from "decimal.js";
 import { describe, expect, it } from "vitest";
 import {
   amountsFromShape,
   buildLiquidityShape,
+  DEFAULT_ADDRESS,
   encodeAddLiquidityByWeight,
   getSqrtPriceFromTickId,
   LIMIT_ORDER_MAX_TICK,
@@ -27,53 +27,50 @@ import {
   tickUiPrice,
   type LiquidityRange,
 } from "../src";
-import { U64_MAX } from "../src/math";
+import { maxBigInt, U64_MAX } from "../src/math";
 import {
   quantizeWeights,
   stackWeightLevels,
   toWeightsByStrategy,
 } from "../src/strategy";
 import { transferFeeIncludedAmountWithinU64 } from "../src/quote/transfer_fee";
-import {
-  big,
-  debugLiquidityChart,
-  gridWeights,
-  SQRT_PRICE_ONE,
-} from "./helpers";
+import { debugLiquidityChart, gridWeights, SQRT_PRICE_ONE } from "./helpers";
 
 const invalidParameters = expect.objectContaining({
   code: PoolErrorCode.InvalidParameters,
 });
 
-function transferFeeMint(transferFeeBasisPoints: number): Mint {
+function transferFeeMint(transferFeeBasisPoints: number): Account<Mint> {
   const transferFee = {
     epoch: 0n,
     maximumFee: 1_000_000_000n,
     transferFeeBasisPoints,
   };
-  const config = Buffer.alloc(TRANSFER_FEE_CONFIG_SIZE);
-  TransferFeeConfigLayout.encode(
-    {
-      transferFeeConfigAuthority: PublicKey.default,
-      withdrawWithheldAuthority: PublicKey.default,
-      withheldAmount: 0n,
-      olderTransferFee: transferFee,
-      newerTransferFee: transferFee,
-    },
-    config,
-  );
-  const header = Buffer.alloc(4);
-  header.writeUInt16LE(ExtensionType.TransferFeeConfig, 0);
-  header.writeUInt16LE(TRANSFER_FEE_CONFIG_SIZE, 2);
-  return {
-    address: PublicKey.default,
-    mintAuthority: null,
+  const data = getMintEncoder().encode({
+    mintAuthority: none(),
     supply: 0n,
     decimals: 6,
     isInitialized: true,
-    freezeAuthority: null,
-    tlvData: Buffer.concat([header, config]),
-  };
+    freezeAuthority: none(),
+    extensions: some([
+      {
+        __kind: "TransferFeeConfig",
+        transferFeeConfigAuthority: DEFAULT_ADDRESS,
+        withdrawWithheldAuthority: DEFAULT_ADDRESS,
+        withheldAmount: 0n,
+        olderTransferFee: transferFee,
+        newerTransferFee: transferFee,
+      },
+    ]),
+  });
+  return decodeMint({
+    address: DEFAULT_ADDRESS,
+    data: Uint8Array.from(data),
+    executable: false,
+    lamports: lamports(1n),
+    programAddress: TOKEN_2022_PROGRAM_ADDRESS,
+    space: BigInt(data.length),
+  });
 }
 
 function weightAt(ranges: LiquidityRange[], tickId: number): number {
@@ -229,20 +226,20 @@ describe("liquidity shapes", () => {
     });
     const parameters = encodeAddLiquidityByWeight({
       ranges: result.ranges,
-      maxAmountX: new BN(1_000_000),
-      maxAmountY: new BN(1_000_000),
-      multiplier: new BN(1000),
+      maxAmountX: 1_000_000n,
+      maxAmountY: 1_000_000n,
+      multiplier: 1000n,
     });
 
-    expect(Buffer.from(parameters.liquidities)).toEqual(Buffer.from([8, 7, 6]));
-    expect(parameters.bitmap.toNumber()).toBe(0b111);
+    expect(parameters.liquidities).toEqual(Uint8Array.from([8, 7, 6]));
+    expect(parameters.bitmap).toBe(0b111n);
     expect(
       amountsFromShape({
         ranges: result.ranges,
         currentTickId,
         currentSqrtPrice: SQRT_PRICE_ONE,
         multiplier: parameters.multiplier,
-      }).every((item) => item.liquidity.gt(new BN(0))),
+      }).every((item) => item.liquidity > 0n),
     ).toBe(true);
   });
 
@@ -255,10 +252,10 @@ describe("liquidity shapes", () => {
       currentTickId,
     });
     const currentSqrtPrice = SQRT_PRICE_ONE;
-    const amountX = new BN(1_000_000_000);
-    const amountY = new BN(1_000_000_000);
+    const amountX = 1_000_000_000n;
+    const amountY = 1_000_000_000n;
 
-    const totals = (multiplier: BN) =>
+    const totals = (multiplier: bigint) =>
       amountsFromShape({
         ranges: shape.ranges,
         currentTickId,
@@ -266,10 +263,10 @@ describe("liquidity shapes", () => {
         multiplier,
       }).reduce(
         (acc, item) => ({
-          x: acc.x.add(item.amountX),
-          y: acc.y.add(item.amountY),
+          x: acc.x + item.amountX,
+          y: acc.y + item.amountY,
         }),
-        { x: new BN(0), y: new BN(0) },
+        { x: 0n, y: 0n },
       );
 
     const multiplier = multiplierFromAmounts({
@@ -285,16 +282,14 @@ describe("liquidity shapes", () => {
     });
 
     const deployed = totals(multiplier);
-    expect(big(deployed.x)).toBeLessThanOrEqual(big(amountX));
-    expect(big(deployed.y)).toBeLessThanOrEqual(big(amountY));
-    const threshold = amountX.muln(999).divn(1000);
-    expect(big(BN.max(deployed.x, deployed.y))).toBeGreaterThanOrEqual(
-      big(threshold),
-    );
+    expect(deployed.x).toBeLessThanOrEqual(amountX);
+    expect(deployed.y).toBeLessThanOrEqual(amountY);
+    const threshold = (amountX * 999n) / 1000n;
+    expect(maxBigInt(deployed.x, deployed.y)).toBeGreaterThanOrEqual(threshold);
 
-    const overshoot = totals(multiplier.addn(1));
+    const overshoot = totals(multiplier + 1n);
     expect(
-      overshoot.x.gt(amountX) || overshoot.y.gt(amountY),
+      overshoot.x > amountX || overshoot.y > amountY,
       `multiplier+1 must exceed a budget: x ${overshoot.x} vs ${amountX}, y ${overshoot.y} vs ${amountY}`,
     ).toBe(true);
   });
@@ -308,16 +303,16 @@ describe("liquidity shapes", () => {
       currentTickId: 0,
       currentSqrtPrice: getSqrtPriceFromTickId(0),
     };
-    const fits = (multiplier: BN, mint: Mint | null) => {
+    const fits = (multiplier: bigint, mint: Account<Mint> | null) => {
       const deposit = amountsFromShape({ ...args, multiplier }).reduce(
-        (sum, item) => sum.add(item.amountX),
-        new BN(0),
+        (sum, item) => sum + item.amountX,
+        0n,
       );
-      if (deposit.gt(U64_MAX)) {
+      if (deposit > U64_MAX) {
         return false;
       }
       const required = transferFeeIncludedAmountWithinU64(mint, 0n, deposit);
-      return required !== null && required.amount.lte(U64_MAX);
+      return required !== null && required.amount <= U64_MAX;
     };
 
     for (const mintX of [null, transferFeeMint(100)]) {
@@ -325,13 +320,13 @@ describe("liquidity shapes", () => {
         ...args,
         tickSpacing: 1,
         amountX: U64_MAX,
-        amountY: new BN(0),
+        amountY: 0n,
         mintX,
         mintY: null,
         epoch: 0n,
       });
       expect(fits(multiplier, mintX)).toBe(true);
-      expect(fits(multiplier.addn(1), mintX)).toBe(false);
+      expect(fits(multiplier + 1n, mintX)).toBe(false);
     }
   });
 
@@ -342,15 +337,14 @@ describe("liquidity shapes", () => {
       tickSpacing: 1,
       currentTickId: 0,
       currentSqrtPrice: SQRT_PRICE_ONE,
-      amountX: new BN(100_000),
-      amountY: new BN(100_000),
+      amountX: 100_000n,
+      amountY: 100_000n,
       mintY: null,
       epoch: 0n,
     };
     expect(
-      multiplierFromAmounts({ ...args, mintX }).lt(
+      multiplierFromAmounts({ ...args, mintX }) <
         multiplierFromAmounts({ ...args, mintX: null }),
-      ),
     ).toBe(true);
   });
 
@@ -493,12 +487,12 @@ describe("liquidity shapes", () => {
 
     const parameters = encodeAddLiquidityByWeight({
       ranges: shape.ranges,
-      maxAmountX: new BN(1),
-      maxAmountY: new BN(1),
-      multiplier: new BN(1),
+      maxAmountX: 1n,
+      maxAmountY: 1n,
+      multiplier: 1n,
     });
-    expect(Buffer.from(parameters.liquidities)).toEqual(
-      Buffer.from([255, 128, 26, 255]),
+    expect(parameters.liquidities).toEqual(
+      Uint8Array.from([255, 128, 26, 255]),
     );
   });
 
@@ -506,21 +500,21 @@ describe("liquidity shapes", () => {
     const encode = (weight: number) =>
       encodeAddLiquidityByWeight({
         ranges: [{ tickLowerId: -20, tickUpperId: 0, weight }],
-        maxAmountX: new BN(1),
-        maxAmountY: new BN(1),
-        multiplier: new BN(1),
+        maxAmountX: 1n,
+        maxAmountY: 1n,
+        multiplier: 1n,
       });
 
     expect(() => encode(0)).toThrow(invalidParameters);
     expect(() => encode(256)).toThrow(invalidParameters);
     expect(() => encode(1.5)).toThrow(invalidParameters);
-    expect(Buffer.from(encode(255).liquidities)).toEqual(Buffer.from([255]));
+    expect(encode(255).liquidities).toEqual(Uint8Array.from([255]));
     expect(() =>
       encodeAddLiquidityByWeight({
         ranges: [{ tickLowerId: -20, tickUpperId: 0, weight: 1 }],
-        maxAmountX: new BN(1),
-        maxAmountY: new BN(1),
-        multiplier: new BN(1).shln(127),
+        maxAmountX: 1n,
+        maxAmountY: 1n,
+        multiplier: 1n << 127n,
       }),
     ).toThrow(
       expect.objectContaining({ code: PoolErrorCode.LiquidityIsTooHigh }),
@@ -528,9 +522,9 @@ describe("liquidity shapes", () => {
     expect(() =>
       encodeAddLiquidityByWeight({
         ranges: [{ tickLowerId: -20, tickUpperId: 0, weight: 1 }],
-        maxAmountX: new BN(1),
-        maxAmountY: new BN(1),
-        multiplier: new BN(0),
+        maxAmountX: 1n,
+        maxAmountY: 1n,
+        multiplier: 0n,
       }),
     ).toThrow(expect.objectContaining({ code: PoolErrorCode.LiquidityIsZero }));
   });
@@ -542,24 +536,24 @@ describe("liquidity shapes", () => {
         { tickLowerId: 0, tickUpperId: 20, weight: 3 },
       ],
       positionIndexes: [0, 2],
-      maxAmountX: new BN(1_000),
-      maxAmountY: new BN(1_000),
-      multiplier: new BN(100),
+      maxAmountX: 1_000n,
+      maxAmountY: 1_000n,
+      multiplier: 100n,
     });
 
     expect(parameters.bitmap.toString(2)).toBe("101");
-    expect(Buffer.from(parameters.liquidities)).toEqual(Buffer.from([2, 3]));
+    expect(parameters.liquidities).toEqual(Uint8Array.from([2, 3]));
     const reordered = encodeAddLiquidityByWeight({
       ranges: [
         { tickLowerId: -20, tickUpperId: 0, weight: 2 },
         { tickLowerId: 0, tickUpperId: 20, weight: 3 },
       ],
       positionIndexes: [2, 0],
-      maxAmountX: new BN(1_000),
-      maxAmountY: new BN(1_000),
-      multiplier: new BN(100),
+      maxAmountX: 1_000n,
+      maxAmountY: 1_000n,
+      multiplier: 100n,
     });
-    expect(Buffer.from(reordered.liquidities)).toEqual(Buffer.from([3, 2]));
+    expect(reordered.liquidities).toEqual(Uint8Array.from([3, 2]));
     expect(() =>
       encodeAddLiquidityByWeight({
         ranges: [
@@ -567,9 +561,9 @@ describe("liquidity shapes", () => {
           { tickLowerId: 0, tickUpperId: 20, weight: 3 },
         ],
         positionIndexes: [2, 2],
-        maxAmountX: new BN(1_000),
-        maxAmountY: new BN(1_000),
-        multiplier: new BN(100),
+        maxAmountX: 1_000n,
+        maxAmountY: 1_000n,
+        multiplier: 100n,
       }),
     ).toThrow(invalidParameters);
   });
@@ -677,19 +671,15 @@ describe("liquidity shapes", () => {
       tickSpacing,
       currentTickId,
     });
-    const unitAmount = new BN(1_000);
+    const unitAmount = 1_000n;
 
     const ask = limitOrderTicksFromShape({ shape, side: "ask", unitAmount });
     const bid = limitOrderTicksFromShape({ shape, side: "bid", unitAmount });
 
     expect(ask.ticks.map((tick) => tick.id)).toEqual([10, 20]);
-    expect(ask.ticks.map((tick) => tick.amount.toNumber())).toEqual([
-      2_000, 1_000,
-    ]);
+    expect(ask.ticks.map((tick) => tick.amount)).toEqual([2_000n, 1_000n]);
     expect(bid.ticks.map((tick) => tick.id)).toEqual([-20, -10]);
-    expect(bid.ticks.map((tick) => tick.amount.toNumber())).toEqual([
-      1_000, 2_000,
-    ]);
+    expect(bid.ticks.map((tick) => tick.amount)).toEqual([1_000n, 2_000n]);
 
     const relativeAsk = limitOrderTicksFromShape({
       shape,
@@ -708,8 +698,9 @@ describe("liquidity shapes", () => {
       includeActiveTick: true,
     });
     expect(askAtMarket.ticks.map((tick) => tick.id)).toEqual([10, 20]);
-    expect(askAtMarket.ticks.map((tick) => tick.amount.toNumber())).toEqual([
-      2_000, 1_000,
+    expect(askAtMarket.ticks.map((tick) => tick.amount)).toEqual([
+      2_000n,
+      1_000n,
     ]);
   });
 
@@ -724,19 +715,17 @@ describe("liquidity shapes", () => {
     const ask = limitOrderTicksFromShape({
       shape,
       side: "ask",
-      totalAmount: new BN(10_000),
+      totalAmount: 10_000n,
     });
     expect(ask.ticks.map((tick) => tick.id)).toEqual([10, 20]);
-    expect(ask.ticks.map((tick) => tick.amount.toNumber())).toEqual([
-      6_666, 3_333,
-    ]);
-    expect(ask.amount.toNumber()).toBe(9_999);
+    expect(ask.ticks.map((tick) => tick.amount)).toEqual([6_666n, 3_333n]);
+    expect(ask.amount).toBe(9_999n);
 
     expect(() =>
       limitOrderTicksFromShape({
         shape,
         side: "ask",
-        totalAmount: new BN(2),
+        totalAmount: 2n,
       }),
     ).toThrow(invalidParameters);
     expect(() => limitOrderTicksFromShape({ shape, side: "ask" })).toThrow(
@@ -746,8 +735,8 @@ describe("liquidity shapes", () => {
       limitOrderTicksFromShape({
         shape,
         side: "ask",
-        unitAmount: new BN(1),
-        totalAmount: new BN(10),
+        unitAmount: 1n,
+        totalAmount: 10n,
       }),
     ).toThrow(invalidParameters);
   });
@@ -763,12 +752,12 @@ describe("liquidity shapes", () => {
     const ask = limitOrderTicksFromShape({
       shape,
       side: "ask",
-      totalAmount: new BN(5_000),
+      totalAmount: 5_000n,
     });
-    expect(ask.ticks.map((tick) => [tick.id, tick.amount.toNumber()])).toEqual([
-      [10, 5_000],
+    expect(ask.ticks.map((tick) => [tick.id, tick.amount])).toEqual([
+      [10, 5_000n],
     ]);
-    expect(ask.amount.toNumber()).toBe(5_000);
+    expect(ask.amount).toBe(5_000n);
   });
 
   it("controls bid active-column inclusion for unaligned pool ticks", () => {
@@ -779,7 +768,7 @@ describe("liquidity shapes", () => {
       tickSpacing,
       currentTickId: 5,
     });
-    const unitAmount = new BN(1_000);
+    const unitAmount = 1_000n;
 
     const excluded = limitOrderTicksFromShape({
       shape,
@@ -809,10 +798,10 @@ describe("liquidity shapes", () => {
     const ask = limitOrderTicksFromShape({
       shape,
       side: "ask",
-      unitAmount: new BN(100),
+      unitAmount: 100n,
     });
     expect(ask.ticks.map((tick) => tick.id)).toEqual([20]);
-    expect(ask.ticks.map((tick) => tick.amount.toNumber())).toEqual([100]);
+    expect(ask.ticks.map((tick) => tick.amount)).toEqual([100n]);
   });
 
   it("rejects empty, oversized, and zero-amount limit-order shapes", () => {
@@ -827,7 +816,7 @@ describe("liquidity shapes", () => {
       limitOrderTicksFromShape({
         shape: allAsk,
         side: "bid",
-        unitAmount: new BN(1),
+        unitAmount: 1n,
       }),
     ).toThrow(invalidParameters);
 
@@ -843,7 +832,7 @@ describe("liquidity shapes", () => {
       limitOrderTicksFromShape({
         shape: tooWide,
         side: "ask",
-        unitAmount: new BN(1),
+        unitAmount: 1n,
       }),
     ).toThrow(invalidParameters);
 
@@ -851,7 +840,7 @@ describe("liquidity shapes", () => {
       limitOrderTicksFromShape({
         shape: allAsk,
         side: "ask",
-        unitAmount: new BN(0),
+        unitAmount: 0n,
       }),
     ).toThrow(invalidParameters);
   });
@@ -1002,7 +991,7 @@ describe("horizontal layout", () => {
 
   it("deposits the same amounts in both layouts up to per-range rounding", () => {
     const currentSqrtPrice = SQRT_PRICE_ONE;
-    const multiplier = new BN(1_000_000_000);
+    const multiplier = 1_000_000_000n;
     const totals = (layout: LiquidityLayout) => {
       const shape = buildLiquidityShape({
         ...base,
@@ -1018,22 +1007,30 @@ describe("horizontal layout", () => {
           multiplier,
         }).reduce(
           (acc, item) => ({
-            x: acc.x.add(item.amountX),
-            y: acc.y.add(item.amountY),
+            x: acc.x + item.amountX,
+            y: acc.y + item.amountY,
           }),
-          { x: new BN(0), y: new BN(0) },
+          { x: 0n, y: 0n },
         ),
       };
     };
     const vertical = totals(LiquidityLayout.Vertical);
     const horizontal = totals(LiquidityLayout.Horizontal);
     const tolerance = vertical.ranges + horizontal.ranges;
-    expect(vertical.x.sub(horizontal.x).abs().toNumber()).toBeLessThanOrEqual(
-      tolerance,
-    );
-    expect(vertical.y.sub(horizontal.y).abs().toNumber()).toBeLessThanOrEqual(
-      tolerance,
-    );
+    expect(
+      Number(
+        vertical.x - horizontal.x < 0n
+          ? horizontal.x - vertical.x
+          : vertical.x - horizontal.x,
+      ),
+    ).toBeLessThanOrEqual(tolerance);
+    expect(
+      Number(
+        vertical.y - horizontal.y < 0n
+          ? horizontal.y - vertical.y
+          : vertical.y - horizontal.y,
+      ),
+    ).toBeLessThanOrEqual(tolerance);
   });
 });
 

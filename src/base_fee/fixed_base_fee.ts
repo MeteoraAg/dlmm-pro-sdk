@@ -1,37 +1,34 @@
-import BN from "bn.js";
-import { encodePodU64, toPodBuffer } from "../helpers/pod";
+import type { ReadonlyUint8Array } from "@solana/kit";
+import { decodePodUint, encodePodU64, toPodBytes } from "../helpers/pod";
 import { assertBps, assertZeroPadding } from "../helpers/validation";
-import {
-  BaseFeeMode,
-  type BaseFeeConfig,
-  type BaseFeeConfigParameters,
-} from "../types";
+import type { BaseFeeConfig, BaseFeeConfigParameters } from "../generated";
+import { BaseFeeMode } from "../types";
 import { bpsToFeeNumerator } from "./fee_bps";
 import { validateFeeBounds } from "./fee_bounds";
 
 export type PodAlignedFixedFee = {
   baseFeeMode: number;
-  cliffFeeNumerator: BN;
-  padding: number[];
+  cliffFeeNumerator: bigint;
+  padding: ReadonlyUint8Array;
 };
 
 export function decodePodAlignedFixedFee(
   baseFee: BaseFeeConfig,
 ): PodAlignedFixedFee {
-  const data = toPodBuffer(baseFee.data, 31);
+  const data = toPodBytes(baseFee.data, 31);
   return {
     baseFeeMode: baseFee.baseFeeMode,
-    cliffFeeNumerator: new BN(data.subarray(0, 8), "le"),
-    padding: [...data.subarray(8, 31)],
+    cliffFeeNumerator: decodePodUint(data.subarray(0, 8)),
+    padding: data.subarray(8, 31),
   };
 }
 
 export function encodeFixedBaseFeeData(
-  cliffFeeNumerator: BN | number,
-): number[] {
-  const buf = Buffer.alloc(31);
+  cliffFeeNumerator: bigint | number,
+): Uint8Array {
+  const buf = new Uint8Array(31);
   buf.set(encodePodU64(cliffFeeNumerator, "cliffFeeNumerator"), 0);
-  return Array.from(buf);
+  return buf;
 }
 
 export class FixedBaseFeeHandler {
@@ -54,11 +51,11 @@ export class FixedBaseFeeHandler {
   }
 
   getBaseFeeNumerator(
-    _currentPoint: BN,
-    _activationPoint: BN,
-    _initSqrtPrice: BN,
-    _currentSqrtPrice: BN,
-  ): BN {
+    _currentPoint: bigint,
+    _activationPoint: bigint,
+    _initSqrtPrice: bigint,
+    _currentSqrtPrice: bigint,
+  ): bigint {
     return this.inner.cliffFeeNumerator;
   }
 }
