@@ -390,6 +390,10 @@ if (
   out holds the program address, and a parser returns `undefined` for it only
   when that is `DLMM_PRO_PROGRAM_ADDRESS`. For another deployment, compare the
   account's address with `instruction.programAddress`.
+- `isDlmmProError` without a `code` is true for any custom error raised under
+  an instruction of the program: its own errors, Anchor's (codes below 6000)
+  and those of a program it calls. `getDlmmProErrorMessage` has a message only
+  for the `DLMM_PRO_ERROR__<NAME>` codes.
 - An `emit_cpi!` event is the data of an inner instruction: 8 bytes of Anchor's
   event tag, then the event's discriminator and fields. Decode it with
   `get<Name>EventDecoder().decode(data, 8)`.
