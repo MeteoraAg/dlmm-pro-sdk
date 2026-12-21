@@ -1,4 +1,3 @@
-import BN from "bn.js";
 import {
   downScaleCeil,
   safeMul,
@@ -9,14 +8,14 @@ import {
 import { Rounding } from "../types";
 
 export function calculateRewardAmount(
-  timeDelta: BN,
-  emissionPerSecond: BN,
+  timeDelta: bigint,
+  emissionPerSecond: bigint,
   rounding: Rounding,
-): BN {
+): bigint {
   tryCastU64(timeDelta);
   tryCastU128(emissionPerSecond);
   const prod = safeMul(timeDelta, emissionPerSecond, U192_MAX);
   const scaled =
-    rounding === Rounding.Up ? downScaleCeil(prod, 64) : prod.shrn(64);
+    rounding === Rounding.Up ? downScaleCeil(prod, 64) : prod >> 64n;
   return tryCastU64(scaled);
 }

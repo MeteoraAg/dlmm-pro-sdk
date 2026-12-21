@@ -1,9 +1,9 @@
-import { PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
+import { AccountRole } from "@solana/kit";
 import { describe, expect, it } from "vitest";
 import {
   ActivationMode,
   calculateTransferFeeExcludedAmount,
+  DEFAULT_ADDRESS,
   deriveStaticConfig,
   deriveTickArray,
   encodePoolExtensions,
@@ -29,9 +29,8 @@ import { DYNAMIC_FEE_PARAMETERS } from "./helpers";
 describe("client-side validation", () => {
   it("rejects remaining-account slices that cannot fit in u8", () => {
     const account = {
-      pubkey: PublicKey.default,
-      isSigner: false,
-      isWritable: false,
+      address: DEFAULT_ADDRESS,
+      role: AccountRole.READONLY,
     };
     expect(() =>
       remainingAccountsFromHooks({
@@ -62,24 +61,24 @@ describe("client-side validation", () => {
     );
   });
 
-  it("rejects invalid position ranges", () => {
-    expect(() =>
-      tickArrayRemainingAccounts(PublicKey.default, [], 1),
-    ).toThrow();
-    expect(() =>
+  it("rejects invalid position ranges", async () => {
+    await expect(
+      tickArrayRemainingAccounts(DEFAULT_ADDRESS, [], 1),
+    ).rejects.toThrow();
+    await expect(
       tickArrayRemainingAccounts(
-        PublicKey.default,
+        DEFAULT_ADDRESS,
         [{ tickLowerId: 1, tickUpperId: -1 }],
         1,
       ),
-    ).toThrow();
-    expect(() =>
+    ).rejects.toThrow();
+    await expect(
       tickArrayRemainingAccounts(
-        PublicKey.default,
+        DEFAULT_ADDRESS,
         [{ tickLowerId: 1, tickUpperId: 10 }],
         10,
       ),
-    ).toThrow();
+    ).rejects.toThrow();
   });
 
   it("rejects dynamic fee parameters the program would refuse", () => {
@@ -108,12 +107,12 @@ describe("client-side validation", () => {
 
   it("uses the program's domain errors for invalid mode discriminants", () => {
     expect(() =>
-      getBaseFeeHandler({ baseFeeMode: 255, data: Array(31).fill(0) }),
+      getBaseFeeHandler({ baseFeeMode: 255, data: new Uint8Array(31) }),
     ).toThrow(
       expect.objectContaining({ code: PoolErrorCode.InvalidBaseFeeMode }),
     );
     expect(() =>
-      getActivationHandler({ activationMode: 255, data: Array(15).fill(0) }),
+      getActivationHandler({ activationMode: 255, data: new Uint8Array(15) }),
     ).toThrow(
       expect.objectContaining({ code: PoolErrorCode.InvalidActivationAccess }),
     );
@@ -126,18 +125,20 @@ describe("client-side validation", () => {
   });
 
   it("rejects transfer-fee inputs outside on-chain integer ranges", () => {
-    expect(() =>
-      calculateTransferFeeExcludedAmount(null, 0n, new BN(-1)),
-    ).toThrow(expect.objectContaining({ code: PoolErrorCode.TypeCastFailed }));
-    expect(() =>
-      calculateTransferFeeExcludedAmount(null, -1n, new BN(1)),
-    ).toThrow(expect.objectContaining({ code: PoolErrorCode.TypeCastFailed }));
+    expect(() => calculateTransferFeeExcludedAmount(null, 0n, -1n)).toThrow(
+      expect.objectContaining({ code: PoolErrorCode.TypeCastFailed }),
+    );
+    expect(() => calculateTransferFeeExcludedAmount(null, -1n, 1n)).toThrow(
+      expect.objectContaining({ code: PoolErrorCode.TypeCastFailed }),
+    );
   });
 
-  it("rejects values that would alias in PDA seeds or the extension bitmask", () => {
-    expect(() => deriveStaticConfig(-1)).toThrow();
-    expect(() => deriveStaticConfig(1.5)).toThrow();
-    expect(() => deriveTickArray(PublicKey.default, Number.NaN)).toThrow();
+  it("rejects values that would alias in PDA seeds or the extension bitmask", async () => {
+    await expect(deriveStaticConfig(-1)).rejects.toThrow();
+    await expect(deriveStaticConfig(1.5)).rejects.toThrow();
+    await expect(
+      deriveTickArray(DEFAULT_ADDRESS, Number.NaN),
+    ).rejects.toThrow();
     expect(() => encodePoolExtensions([32 as never])).toThrow(
       expect.objectContaining({ code: PoolErrorCode.InvalidParameters }),
     );
@@ -146,29 +147,29 @@ describe("client-side validation", () => {
   it("gates each activation action on the program's predicate", () => {
     const timeBased = getActivationHandler(
       timeBasedActivationParameters({
-        swapPoint: new BN(60),
-        addLiquidityPoint: new BN(30),
-        removeLiquidityPoint: new BN(90),
+        swapPoint: 60n,
+        addLiquidityPoint: 30n,
+        removeLiquidityPoint: 90n,
       }),
     );
-    expect(timeBased.canAddLiquidity(new BN(29))).toBe(false);
-    expect(timeBased.canAddLiquidity(new BN(30))).toBe(true);
-    expect(timeBased.canSwap(new BN(30))).toBe(false);
-    expect(timeBased.canSwap(new BN(60))).toBe(true);
-    expect(timeBased.canRemoveLiquidity(new BN(60))).toBe(false);
-    expect(timeBased.canRemoveLiquidity(new BN(90))).toBe(true);
+    expect(timeBased.canAddLiquidity(29n)).toBe(false);
+    expect(timeBased.canAddLiquidity(30n)).toBe(true);
+    expect(timeBased.canSwap(30n)).toBe(false);
+    expect(timeBased.canSwap(60n)).toBe(true);
+    expect(timeBased.canRemoveLiquidity(60n)).toBe(false);
+    expect(timeBased.canRemoveLiquidity(90n)).toBe(true);
 
     const open = getActivationHandler(openActivationParameters());
-    expect(open.canSwap(new BN(0))).toBe(true);
-    expect(open.canAddLiquidity(new BN(0))).toBe(true);
-    expect(open.canRemoveLiquidity(new BN(0))).toBe(true);
+    expect(open.canSwap(0n)).toBe(true);
+    expect(open.canAddLiquidity(0n)).toBe(true);
+    expect(open.canRemoveLiquidity(0n)).toBe(true);
 
     const belowTarget = getActivationHandler(
       bondingCurveActivationParameters({ targetIncreaseBps: 20_000 }),
     );
-    expect(belowTarget.canSwap(new BN(0))).toBe(true);
-    expect(belowTarget.canAddLiquidity(new BN(0))).toBe(false);
-    expect(belowTarget.canRemoveLiquidity(new BN(0))).toBe(false);
+    expect(belowTarget.canSwap(0n)).toBe(true);
+    expect(belowTarget.canAddLiquidity(0n)).toBe(false);
+    expect(belowTarget.canRemoveLiquidity(0n)).toBe(false);
 
     const data = encodeBondingCurveActivationData({
       targetIncreaseBps: 20_000,
@@ -178,19 +179,19 @@ describe("client-side validation", () => {
       activationMode: ActivationMode.BondingCurve,
       data,
     });
-    expect(reachedTarget.canAddLiquidity(new BN(0))).toBe(true);
-    expect(reachedTarget.canRemoveLiquidity(new BN(0))).toBe(true);
+    expect(reachedTarget.canAddLiquidity(0n)).toBe(true);
+    expect(reachedTarget.canRemoveLiquidity(0n)).toBe(true);
   });
 
   it("uses LiquidityIsZero for empty token budgets", () => {
     expect(() =>
       getLiquidityFromAmounts({
-        maxTokenX: new BN(0),
-        maxTokenY: new BN(0),
+        maxTokenX: 0n,
+        maxTokenY: 0n,
         tickLowerId: -1,
         tickUpperId: 1,
         tickCurrentId: 0,
-        currentSqrtPrice: new BN(1).shln(64),
+        currentSqrtPrice: 1n << 64n,
       }),
     ).toThrow(expect.objectContaining({ code: PoolErrorCode.LiquidityIsZero }));
   });

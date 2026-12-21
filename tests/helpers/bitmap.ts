@@ -1,4 +1,3 @@
-import type BN from "bn.js";
 import {
   BITMAP_SIZE,
   type BitmapExtensionState,
@@ -6,10 +5,10 @@ import {
 } from "../../src";
 
 /** Positions of the set bits across little-endian u64 limbs. */
-function setBits(limbs: BN[]): number[] {
+function setBits(limbs: readonly bigint[]): number[] {
   return limbs.flatMap((limb, chunk) =>
     Array.from({ length: 64 }, (_, bit) => bit)
-      .filter((bit) => limb.testn(bit))
+      .filter((bit) => ((limb >> BigInt(bit)) & 1n) === 1n)
       .map((bit) => chunk * 64 + bit),
   );
 }

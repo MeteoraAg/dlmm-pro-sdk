@@ -1,4 +1,3 @@
-import BN from "bn.js";
 import { FEE_DENOMINATOR, MAX_BASIS_POINT } from "../constants";
 import { PoolError } from "../errors";
 import {
@@ -8,13 +7,13 @@ import {
 } from "../helpers/validation";
 import { baseFeeNumeratorByPeriod } from "../math/base_fee_math";
 
-export function bpsToFeeNumerator(bps: number): BN {
+export function bpsToFeeNumerator(bps: number): bigint {
   if (!isIntegerIn(bps, 0, MAX_BASIS_POINT)) {
     throw PoolError.invalidParameters(
       "bps must be an integer in 0..=MAX_BASIS_POINT",
     );
   }
-  return new BN(bps).mul(FEE_DENOMINATOR).divn(MAX_BASIS_POINT);
+  return (BigInt(bps) * FEE_DENOMINATOR) / BigInt(MAX_BASIS_POINT);
 }
 
 export function getSchedulerFeeNumerators(
@@ -22,7 +21,7 @@ export function getSchedulerFeeNumerators(
   startingBaseFeeBps: number,
   endingBaseFeeBps: number,
   numberOfPeriod: number,
-): { cliffFeeNumerator: BN; reductionFactor: BN } {
+): { cliffFeeNumerator: bigint; reductionFactor: bigint } {
   assertBps(startingBaseFeeBps, "startingBaseFeeBps");
   assertBps(endingBaseFeeBps, "endingBaseFeeBps");
   assertNonZeroU16(numberOfPeriod, "numberOfPeriod");
@@ -36,8 +35,8 @@ export function getSchedulerFeeNumerators(
   const minFeeNumerator = bpsToFeeNumerator(endingBaseFeeBps);
 
   let reductionFactor = linear
-    ? cliffFeeNumerator.sub(minFeeNumerator).divn(numberOfPeriod)
-    : new BN(
+    ? (cliffFeeNumerator - minFeeNumerator) / BigInt(numberOfPeriod)
+    : BigInt(
         Math.floor(
           MAX_BASIS_POINT *
             (1 -
@@ -51,18 +50,18 @@ export function getSchedulerFeeNumerators(
   // Float rounding and the program's Q64 pow can leave the settled fee a unit
   // under the ending fee, which fails on chain when the ending fee is 1 bps.
   while (
-    !reductionFactor.isZero() &&
+    reductionFactor !== 0n &&
     baseFeeNumeratorByPeriod(
       linear,
       cliffFeeNumerator,
       reductionFactor,
       numberOfPeriod,
-    ).lt(minFeeNumerator)
+    ) < minFeeNumerator
   ) {
-    reductionFactor = reductionFactor.subn(1);
+    reductionFactor = reductionFactor - 1n;
   }
 
-  if (reductionFactor.isZero()) {
+  if (reductionFactor === 0n) {
     throw PoolError.invalidParameters(
       "numberOfPeriod is too large for the fee range: reductionFactor rounds to zero",
     );

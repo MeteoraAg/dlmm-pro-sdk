@@ -1,7 +1,6 @@
-import type { AccountMeta, PublicKey } from "@solana/web3.js";
+import { AccountRole, type AccountMeta, type Address } from "@solana/kit";
 import {
   BITMAP_SIZE,
-  DLMM_PRO_PROGRAM_ID,
   MAX_TICK_SPACING,
   MAX_TICKS_PER_ARRAY,
   MAX_TICK_ID,
@@ -9,8 +8,8 @@ import {
   POSITION_MAX_RANGE,
 } from "../constants";
 import { PoolError } from "../errors";
+import { DLMM_PRO_PROGRAM_ADDRESS, type TickRange } from "../generated";
 import { deriveTickArray, deriveTickArrayBitmapExtension } from "./pda";
-import type { TickRange } from "../types";
 import { assertTickSpacing, isIntegerIn } from "./validation";
 
 /** The program's `align_id_to_spacing`: the spacing multiple at or below `tickId`. */
@@ -91,16 +90,16 @@ export function validateTickRanges(
 
 /** Position-flow only (open/expand/add/remove/close): range-endpoint arrays ascending — wrong for swap, use `tickArraysForSwap`. */
 export function tickArraysForRanges(
-  pool: PublicKey,
+  pool: Address,
   ranges: TickRange[],
   tickSpacing: number,
-  programId: PublicKey = DLMM_PRO_PROGRAM_ID,
-): PublicKey[] {
+  programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
+): Promise<Address[]> {
   return tickArraysForTickIds(
     pool,
     ranges.flatMap((range) => [range.tickLowerId, range.tickUpperId]),
     tickSpacing,
-    programId,
+    programAddress,
   );
 }
 
@@ -115,14 +114,16 @@ export function tickArrayIndexesForTickIds(
 }
 
 /** The tick arrays holding `tickIds`, deduplicated and ascending by index, the order the limit-order instructions read them in. */
-export function tickArraysForTickIds(
-  pool: PublicKey,
+export async function tickArraysForTickIds(
+  pool: Address,
   tickIds: number[],
   tickSpacing: number,
-  programId: PublicKey = DLMM_PRO_PROGRAM_ID,
-): PublicKey[] {
-  return tickArrayIndexesForTickIds(tickIds, tickSpacing).map((index) =>
-    deriveTickArray(pool, index, programId),
+  programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
+): Promise<Address[]> {
+  return Promise.all(
+    tickArrayIndexesForTickIds(tickIds, tickSpacing).map((index) =>
+      deriveTickArray(pool, index, programAddress),
+    ),
   );
 }
 
@@ -131,35 +132,38 @@ export function tickArraysForTickIds(
  * inline bitmap, otherwise `null`. Anchor deserializes an optional extension
  * even where the program never reads it, so an uninitialized one would fail.
  */
-export function bitmapExtensionForTickArrays(
-  pool: PublicKey,
+export async function bitmapExtensionForTickArrays(
+  pool: Address,
   isBitmapExtensionInitialized: number,
   tickArrayIndexes: number[],
-  programId: PublicKey = DLMM_PRO_PROGRAM_ID,
-): PublicKey | null {
+  programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
+): Promise<Address | null> {
   return isBitmapExtensionInitialized === 1 &&
     tickArrayIndexes.some(overflowsDefaultTickArrayBitmap)
-    ? deriveTickArrayBitmapExtension(pool, programId)
+    ? deriveTickArrayBitmapExtension(pool, programAddress)
     : null;
 }
 
 export function tickArrayMetas(
-  tickArrays: PublicKey[],
+  tickArrays: Address[],
   isWritable = true,
 ): AccountMeta[] {
-  return tickArrays.map((pubkey) => ({ pubkey, isWritable, isSigner: false }));
+  return tickArrays.map((address) => ({
+    address,
+    role: isWritable ? AccountRole.WRITABLE : AccountRole.READONLY,
+  }));
 }
 
-export function tickArrayRemainingAccounts(
-  pool: PublicKey,
+export async function tickArrayRemainingAccounts(
+  pool: Address,
   ranges: TickRange[],
   tickSpacing: number,
   isWritable = true,
-  programId: PublicKey = DLMM_PRO_PROGRAM_ID,
-): AccountMeta[] {
+  programAddress: Address = DLMM_PRO_PROGRAM_ADDRESS,
+): Promise<AccountMeta[]> {
   validateTickRanges(ranges, tickSpacing);
   return tickArrayMetas(
-    tickArraysForRanges(pool, ranges, tickSpacing, programId),
+    await tickArraysForRanges(pool, ranges, tickSpacing, programAddress),
     isWritable,
   );
 }

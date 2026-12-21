@@ -1,12 +1,12 @@
-import BN from "bn.js";
-import { toPodBuffer } from "../helpers/pod";
+import { toPodBytes } from "../helpers/pod";
 import { assertZeroPadding } from "../helpers/validation";
-import { ActivationMode, type PoolActivationInfoParameters } from "../types";
+import type { PoolActivationInfoParameters } from "../generated";
+import { ActivationMode } from "../types";
 import type { ActivationInitializeContext } from ".";
 
 export type PodAlignedActivationOpen = {
   activationMode: number;
-  padding: number[];
+  padding: Uint8Array;
 };
 
 export function decodePodAlignedActivationOpen(
@@ -14,7 +14,7 @@ export function decodePodAlignedActivationOpen(
 ): PodAlignedActivationOpen {
   return {
     activationMode: info.activationMode,
-    padding: [...toPodBuffer(info.data, 15)],
+    padding: Uint8Array.from(toPodBytes(info.data, 15)),
   };
 }
 
@@ -35,15 +35,15 @@ export class ActivationOpenHandler {
     assertZeroPadding(this.inner.padding);
   }
 
-  canSwap(_currentPoint: BN): boolean {
+  canSwap(_currentPoint: bigint): boolean {
     return true;
   }
 
-  canAddLiquidity(_currentPoint: BN): boolean {
+  canAddLiquidity(_currentPoint: bigint): boolean {
     return true;
   }
 
-  canRemoveLiquidity(_currentPoint: BN): boolean {
+  canRemoveLiquidity(_currentPoint: bigint): boolean {
     return true;
   }
 }
@@ -51,6 +51,6 @@ export class ActivationOpenHandler {
 export function openActivationParameters(): PoolActivationInfoParameters {
   return {
     activationMode: ActivationMode.Open,
-    data: Array.from(Buffer.alloc(15)),
+    data: new Uint8Array(15),
   };
 }

@@ -1,6 +1,5 @@
-import { BN } from "@coral-xyz/anchor";
-import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { PublicKey } from "@solana/web3.js";
+import { generateKeyPairSigner } from "@solana/kit";
+import { TOKEN_PROGRAM_ADDRESS } from "@solana-program/token-2022";
 import { describe, expect, it } from "vitest";
 import {
   calculateRewardAmount,
@@ -15,7 +14,7 @@ import {
 } from "../src";
 import {
   createFundedMarket,
-  createSvmConnection,
+  createSvmRpc,
   createToken,
   DEFAULT_TICK_RANGES,
   defaultStaticConfigArgs,
@@ -31,25 +30,24 @@ import {
 
 describe("rewards", () => {
   const svm = initializeSVM();
-  const connection = createSvmConnection(svm);
-  const client = new DlmmProClient(connection);
+  const client = new DlmmProClient(createSvmRpc(svm));
 
   it("initializes a reward, emits, and claims", async () => {
     warpToTime(svm, 1n);
 
-    const market = await createFundedMarket({ svm, client });
-    const rewardMint = createToken(svm, market.payer);
-    const funderToken = mintSplTokenTo(
+    const market = await createFundedMarket({ svm });
+    const rewardMint = await createToken(svm, market.payer);
+    const funderToken = await mintSplTokenTo(
       svm,
       market.payer,
       rewardMint,
-      market.creator.publicKey,
+      market.creator.address,
     );
-    const userReward = getOrCreateAssociatedTokenAccount(
+    const userReward = await getOrCreateAssociatedTokenAccount(
       svm,
       market.payer,
       rewardMint,
-      market.lpOwner.publicKey,
+      market.lpOwner.address,
     );
 
     const pool = await initializeStaticPool(svm, client, market, {
@@ -65,115 +63,111 @@ describe("rewards", () => {
     expect(decodedPositions).toHaveLength(DEFAULT_TICK_RANGES.length);
     expect(decodedPositions[0]).toHaveProperty("rewards");
 
-    const { tx: initTx, rewardVault } = await client.reward.initializeReward({
-      pool,
-      rewardMint,
-      rewardAuthority: market.creator.publicKey,
-      creator: market.creator.publicKey,
-      payer: market.payer.publicKey,
-    });
-    sendTransaction(svm, initTx, [market.payer, market.creator]);
-    expect(rewardVault.toBase58()).toBe(deriveRewardVault(pool, 0).toBase58());
+    const { instructions: initInstructions, rewardVault } =
+      await client.reward.initializeReward({
+        pool,
+        rewardMint,
+        rewardAuthority: market.creator.address,
+        creator: market.creator,
+        payer: market.payer,
+      });
+    await sendTransaction(svm, initInstructions, market.payer);
+    expect(rewardVault).toBe(await deriveRewardVault(pool, 0));
     const { extensions } = await client.state.fetchPoolWithExtensions(pool);
-    expect(extensions.rewards?.[0].mint.toBase58()).toBe(rewardMint.toBase58());
-    expect(extensions.rewards?.[0].authority.toBase58()).toBe(
-      market.creator.publicKey.toBase58(),
-    );
+    expect(extensions.rewards?.[0].mint).toBe(rewardMint);
+    expect(extensions.rewards?.[0].authority).toBe(market.creator.address);
 
-    const openTime = new BN(10);
-    const endTime = openTime.addn(86_400 + 60);
-    const emissionPerSecond = new BN(1).shln(64);
-    const { tx: emitTx } = await client.reward.setRewardEmission({
-      pool,
-      rewardMint,
-      funderTokenAccount: funderToken,
-      funder: market.creator.publicKey,
-      authority: market.creator.publicKey,
-      parameters: {
-        index: 0,
-        openTime,
-        endTime,
-        emissionPerSecond,
-        maxAmount: endTime.sub(openTime).mul(emissionPerSecond).shrn(64),
-      },
-    });
-    sendTransaction(svm, emitTx, [market.creator]);
+    const openTime = 10n;
+    const endTime = openTime + BigInt(86_400 + 60);
+    const emissionPerSecond = 1n << 64n;
+    const { instructions: emitInstructions } =
+      await client.reward.setRewardEmission({
+        pool,
+        rewardMint,
+        funderTokenAccount: funderToken,
+        funder: market.creator,
+        authority: market.creator,
+        parameters: {
+          index: 0,
+          openTime,
+          endTime,
+          emissionPerSecond,
+          maxAmount: ((endTime - openTime) * emissionPerSecond) >> 64n,
+        },
+      });
+    await sendTransaction(svm, emitInstructions, market.creator);
 
-    const { tx: authorityTx } = await client.reward.updateRewardAuthority({
-      pool,
-      creator: market.creator.publicKey,
-      newAuthority: market.lpOwner.publicKey,
-    });
-    sendTransaction(svm, authorityTx, [market.creator]);
+    const { instructions: authorityInstructions } =
+      await client.reward.updateRewardAuthority({
+        pool,
+        creator: market.creator,
+        newAuthority: market.lpOwner.address,
+      });
+    await sendTransaction(svm, authorityInstructions, market.creator);
     expect(
-      (
-        await client.state.fetchPoolWithExtensions(pool)
-      ).extensions.rewards?.[0].authority.toBase58(),
-    ).toBe(market.lpOwner.publicKey.toBase58());
+      (await client.state.fetchPoolWithExtensions(pool)).extensions.rewards?.[0]
+        .authority,
+    ).toBe(market.lpOwner.address);
 
     warpToTime(svm, 610n);
     const before = getTokenAmount(svm, userReward);
     const { liquidity } = await client.state.fetchPool(pool);
-    const { tx: claimTx } = await client.reward.claimReward({
-      pool,
-      nftMint: seeded.nftMint,
-      owner: market.lpOwner.publicKey,
-      signer: market.lpOwner.publicKey,
-      rewardMint,
-      userTokenAccount: userReward,
-      rewardIndex: 0,
-      bitmap: liquidityBitmap([0]),
-      tickRanges: DEFAULT_TICK_RANGES,
-    });
-    sendTransaction(svm, claimTx, [market.lpOwner]);
-
-    const seconds = new BN(610).sub(openTime);
-    const rewardGrowthDelta = seconds.mul(emissionPerSecond).div(liquidity);
-    const expected = liquidity.mul(rewardGrowthDelta).shrn(64);
-    expect(getTokenAmount(svm, userReward).sub(before).toString()).toBe(
-      expected.toString(),
+    const { instructions: claimInstructions } = await client.reward.claimReward(
+      {
+        pool,
+        nftMint: seeded.nftMint,
+        owner: market.lpOwner.address,
+        signer: market.lpOwner,
+        rewardMint,
+        userTokenAccount: userReward,
+        rewardIndex: 0,
+        bitmap: liquidityBitmap([0]),
+        tickRanges: DEFAULT_TICK_RANGES,
+      },
     );
+    await sendTransaction(svm, claimInstructions, market.lpOwner);
+
+    const seconds = 610n - openTime;
+    const rewardGrowthDelta = (seconds * emissionPerSecond) / liquidity;
+    const expected = (liquidity * rewardGrowthDelta) >> 64n;
+    expect(getTokenAmount(svm, userReward) - before).toBe(expected);
 
     // The program only accepts this once emission has fully elapsed. The pool
     // never sat at zero liquidity, so nothing is ineligible and it short-circuits
     // after validating the accounts.
-    warpToTime(svm, BigInt(endTime.addn(1).toString()));
-    const { tx: withdrawTx } = await client.reward.withdrawIneligibleRewards({
-      pool,
-      rewardMint,
-      receiverTokenAccount: userReward,
-      authority: market.lpOwner.publicKey,
-      rewardIndex: 0,
-    });
+    warpToTime(svm, endTime + 1n);
+    const { instructions: withdrawInstructions } =
+      await client.reward.withdrawIneligibleRewards({
+        pool,
+        rewardMint,
+        receiverTokenAccount: userReward,
+        authority: market.lpOwner,
+        rewardIndex: 0,
+      });
     const afterClaim = getTokenAmount(svm, userReward);
-    sendTransaction(svm, withdrawTx, [market.lpOwner]);
-    expect(getTokenAmount(svm, userReward).toString()).toBe(
-      afterClaim.toString(),
-    );
+    await sendTransaction(svm, withdrawInstructions, market.lpOwner);
+    expect(getTokenAmount(svm, userReward)).toBe(afterClaim);
   });
 
   it("rounds the reward funding amount in the requested direction", () => {
-    const emission = new BN(1).shln(63);
-    expect(
-      calculateRewardAmount(new BN(1), emission, Rounding.Down).isZero(),
-    ).toBe(true);
-    expect(calculateRewardAmount(new BN(1), emission, Rounding.Up).eqn(1)).toBe(
-      true,
-    );
+    const emission = 1n << 63n;
+    expect(calculateRewardAmount(1n, emission, Rounding.Down)).toBe(0n);
+    expect(calculateRewardAmount(1n, emission, Rounding.Up)).toBe(1n);
   });
 
   it("rejects a reward index past NUM_REWARDS", async () => {
-    expect(() => deriveRewardVault(PublicKey.unique(), NUM_REWARDS)).toThrow(
-      expect.objectContaining({ code: PoolErrorCode.InvalidRewardIndex }),
-    );
+    const unique = async () => (await generateKeyPairSigner()).address;
+    await expect(
+      deriveRewardVault(await unique(), NUM_REWARDS),
+    ).rejects.toMatchObject({ code: PoolErrorCode.InvalidRewardIndex });
     await expect(
       client.reward.withdrawIneligibleRewards({
-        pool: PublicKey.unique(),
-        rewardMint: PublicKey.unique(),
-        receiverTokenAccount: PublicKey.unique(),
-        authority: PublicKey.unique(),
+        pool: await unique(),
+        rewardMint: await unique(),
+        receiverTokenAccount: await unique(),
+        authority: await generateKeyPairSigner(),
         rewardIndex: NUM_REWARDS,
-        tokenProgram: TOKEN_PROGRAM_ID,
+        tokenProgram: TOKEN_PROGRAM_ADDRESS,
       }),
     ).rejects.toMatchObject({ code: PoolErrorCode.InvalidRewardIndex });
   });

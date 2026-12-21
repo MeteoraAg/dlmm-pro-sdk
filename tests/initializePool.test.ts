@@ -1,6 +1,9 @@
-import { BN } from "@coral-xyz/anchor";
-import { TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
-import { Keypair, PublicKey } from "@solana/web3.js";
+import {
+  generateKeyPairSigner,
+  type Address,
+  type KeyPairSigner,
+} from "@solana/kit";
+import { TOKEN_2022_PROGRAM_ADDRESS } from "@solana-program/token-2022";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
   AccessRegistryOperatorPermission,
@@ -10,6 +13,7 @@ import {
   BaseFeeMode,
   bondingCurveActivationParameters,
   CollectFeeMode,
+  DEFAULT_ADDRESS,
   deriveLaunchPool,
   deriveOracle,
   derivePool,
@@ -30,6 +34,7 @@ import {
   timeBasedActivationParameters,
   TokenProgramFlags,
   type BaseFeeBpsParams,
+  type NullableOptions,
   type StaticConfigParameters,
 } from "../src";
 import {
@@ -39,7 +44,7 @@ import {
   createAndFundWallet,
   createDynamicConfig,
   createStaticConfig,
-  createSvmConnection,
+  createSvmRpc,
   createToken,
   createToken2022WithFreeze,
   createTokenBadge,
@@ -60,166 +65,163 @@ import {
 
 describe("initialize pool", () => {
   const svm = initializeSVM();
-  const connection = createSvmConnection(svm);
-  const client = new DlmmProClient(connection);
+  const client = new DlmmProClient(createSvmRpc(svm));
 
-  const admin = createAndFundWallet(svm);
-  const operator = createAndFundWallet(svm);
+  let admin: KeyPairSigner;
+  let operator: KeyPairSigner;
   // Token badges live in the external access registry with its own operators
-  const registryOperator = createAndFundWallet(svm);
-  const payer = createAndFundWallet(svm);
-  const creator = createAndFundWallet(svm);
+  let registryOperator: KeyPairSigner;
+  let payer: KeyPairSigner;
+  let creator: KeyPairSigner;
 
-  const tokenXMint = createToken(svm, payer);
-  const tokenYMint = createToken(svm, payer);
-  const userTokenX = mintSplTokenTo(svm, payer, tokenXMint, payer.publicKey);
-  const userTokenY = mintSplTokenTo(svm, payer, tokenYMint, payer.publicKey);
+  let tokenXMint: Address;
+  let tokenYMint: Address;
+  let userTokenX: Address;
+  let userTokenY: Address;
 
   beforeAll(async () => {
-    await createWhitelistOperator(svm, connection, admin, operator.publicKey, [
+    admin = await createAndFundWallet(svm);
+    operator = await createAndFundWallet(svm);
+    registryOperator = await createAndFundWallet(svm);
+    payer = await createAndFundWallet(svm);
+    creator = await createAndFundWallet(svm);
+
+    tokenXMint = await createToken(svm, payer);
+    tokenYMint = await createToken(svm, payer);
+    userTokenX = await mintSplTokenTo(svm, payer, tokenXMint, payer.address);
+    userTokenY = await mintSplTokenTo(svm, payer, tokenYMint, payer.address);
+
+    await createWhitelistOperator(svm, admin, operator.address, [
       OperatorPermission.CreateConfigKey,
     ]);
-    await createAccessRegistryOperator(
-      svm,
-      connection,
-      admin,
-      registryOperator.publicKey,
-      [AccessRegistryOperatorPermission.CreateTokenBadge],
-    );
+    await createAccessRegistryOperator(svm, admin, registryOperator.address, [
+      AccessRegistryOperatorPermission.CreateTokenBadge,
+    ]);
   });
 
-  function staticConfig(args?: StaticConfigParameters): Promise<PublicKey> {
-    return createStaticConfig(
-      svm,
-      connection,
-      operator,
-      payer,
-      nextConfigIndex(),
-      args,
-    );
+  function staticConfig(
+    args?: NullableOptions<StaticConfigParameters>,
+  ): Promise<Address> {
+    return createStaticConfig(svm, operator, payer, nextConfigIndex(), args);
   }
 
-  function dynamicConfig(): Promise<PublicKey> {
+  function dynamicConfig(): Promise<Address> {
     return createDynamicConfig(
       svm,
-      connection,
       operator,
       payer,
       nextConfigIndex(),
-      creator.publicKey,
+      creator.address,
     );
   }
 
   describe("static config", () => {
     it("initializes a pool from a static config", async () => {
       const config = await staticConfig();
-      const { tx, pool, oracle, reserveX, reserveY } =
+      const { instructions, pool, oracle, reserveX, reserveY } =
         await client.pool.initializePoolWithStaticConfig({
           config,
           tokenXMint,
           tokenYMint,
-          creator: creator.publicKey,
-          payer: payer.publicKey,
+          creator: creator.address,
+          payer,
           initialSqrtPrice: SQRT_PRICE_ONE,
         });
 
-      sendTransaction(svm, tx, [payer]);
+      await sendTransaction(svm, instructions, payer);
 
-      expect(pool.toBase58()).toBe(
-        derivePool(config, tokenXMint, tokenYMint).toBase58(),
-      );
-      expect(oracle.toBase58()).toBe(deriveOracle(pool).toBase58());
-      expect(reserveX.toBase58()).toBe(
-        deriveReserve(tokenXMint, pool).toBase58(),
-      );
-      expect(reserveY.toBase58()).toBe(
-        deriveReserve(tokenYMint, pool).toBase58(),
-      );
+      expect(pool).toBe(await derivePool(config, tokenXMint, tokenYMint));
+      expect(oracle).toBe(await deriveOracle(pool));
+      expect(reserveX).toBe(await deriveReserve(tokenXMint, pool));
+      expect(reserveY).toBe(await deriveReserve(tokenYMint, pool));
       expect(accountExists(svm, oracle)).toBe(true);
 
       const poolState = await client.state.fetchPool(pool);
       expect(poolState.poolType).toBe(PoolType.Static);
-      expect(poolState.tokenXMint.toBase58()).toBe(tokenXMint.toBase58());
-      expect(poolState.tokenYMint.toBase58()).toBe(tokenYMint.toBase58());
+      expect(poolState.tokenXMint).toBe(tokenXMint);
+      expect(poolState.tokenYMint).toBe(tokenYMint);
       expect(poolState.isBitmapExtensionInitialized).toBe(0);
     });
 
     it("creates the bitmap extension when the initial tick overflows the inline bitmap", async () => {
-      const { tx, pool, tickArrayBitmapExtension } =
+      const { instructions, pool, tickArrayBitmapExtension } =
         await client.pool.initializePoolWithStaticConfig({
           config: await staticConfig(),
           tokenXMint,
           tokenYMint,
-          creator: creator.publicKey,
-          payer: payer.publicKey,
+          creator: creator.address,
+          payer,
           initialSqrtPrice: getSqrtPriceFromTickId(65536),
         });
 
-      expect(tickArrayBitmapExtension?.toBase58()).toBe(
-        deriveTickArrayBitmapExtension(pool).toBase58(),
+      expect(tickArrayBitmapExtension).toBe(
+        await deriveTickArrayBitmapExtension(pool),
       );
-      sendTransaction(svm, tx, [payer]);
+      await sendTransaction(svm, instructions, payer);
 
       const poolState = await client.state.fetchPool(pool);
       expect(poolState.isBitmapExtensionInitialized).toBe(1);
     });
 
     it.each([
-      { name: "below the minimum", initialSqrtPrice: MIN_SQRT_PRICE.subn(1) },
-      { name: "above the maximum", initialSqrtPrice: MAX_SQRT_PRICE.addn(1) },
+      { name: "below the minimum", initialSqrtPrice: MIN_SQRT_PRICE - 1n },
+      { name: "above the maximum", initialSqrtPrice: MAX_SQRT_PRICE + 1n },
     ])("rejects an initial sqrt price $name", async ({ initialSqrtPrice }) => {
       await expect(
         client.pool.initializePoolWithStaticConfig({
           config: await staticConfig(),
           tokenXMint,
           tokenYMint,
-          creator: creator.publicKey,
-          payer: payer.publicKey,
+          creator: creator.address,
+          payer,
           initialSqrtPrice,
         }),
       ).rejects.toMatchObject({ code: PoolErrorCode.InvalidParameters });
     });
 
     it("initializes a pool when the private config authority co-signs", async () => {
-      const { tx, pool } = await client.pool.initializePoolWithStaticConfig({
-        config: await staticConfig(defaultStaticConfigArgs(creator.publicKey)),
-        tokenXMint,
-        tokenYMint,
-        creator: creator.publicKey,
-        payer: payer.publicKey,
-        initialSqrtPrice: SQRT_PRICE_ONE,
-      });
-      sendTransaction(svm, tx, [payer, creator]);
+      const { instructions, pool } =
+        await client.pool.initializePoolWithStaticConfig({
+          config: await staticConfig(defaultStaticConfigArgs(creator.address)),
+          tokenXMint,
+          tokenYMint,
+          creator: creator.address,
+          payer,
+          poolCreatorAuthority: creator,
+          initialSqrtPrice: SQRT_PRICE_ONE,
+        });
+      await sendTransaction(svm, instructions, payer);
 
       const poolState = await client.state.fetchPool(pool);
       expect(poolState.poolType).toBe(PoolType.Static);
     });
 
     it("initializes a pool when token x has a token badge", async () => {
-      const badgeMint = createToken2022WithFreeze(svm, payer);
-      const tokenBadgeX = await createTokenBadge(svm, connection, {
+      const badgeMint = await createToken2022WithFreeze(svm, payer);
+      const tokenBadgeX = await createTokenBadge(svm, {
         tokenMint: badgeMint,
         signer: registryOperator,
         payer,
       });
-      expect(
-        (await client.state.fetchTokenBadge(tokenBadgeX)).tokenMint.toBase58(),
-      ).toBe(badgeMint.toBase58());
-      const { tx, pool } = await client.pool.initializePoolWithStaticConfig({
-        config: await staticConfig(),
-        tokenXMint: badgeMint,
-        tokenYMint: createToken(svm, payer),
-        creator: creator.publicKey,
-        payer: payer.publicKey,
-        initialSqrtPrice: SQRT_PRICE_ONE,
-        tokenXProgram: TOKEN_2022_PROGRAM_ID,
-        tokenBadgeX,
-      });
-      sendTransaction(svm, tx, [payer]);
+      expect((await client.state.fetchTokenBadge(tokenBadgeX)).tokenMint).toBe(
+        badgeMint,
+      );
+      const { instructions, pool } =
+        await client.pool.initializePoolWithStaticConfig({
+          config: await staticConfig(),
+          tokenXMint: badgeMint,
+          tokenYMint: await createToken(svm, payer),
+          creator: creator.address,
+          payer,
+          initialSqrtPrice: SQRT_PRICE_ONE,
+          tokenXProgram: TOKEN_2022_PROGRAM_ADDRESS,
+          tokenBadgeX,
+        });
+      await sendTransaction(svm, instructions, payer);
 
       const poolState = await client.state.fetchPool(pool);
       expect(poolState.poolType).toBe(PoolType.Static);
-      expect(poolState.tokenXMint.toBase58()).toBe(badgeMint.toBase58());
+      expect(poolState.tokenXMint).toBe(badgeMint);
       expect(poolState.tokenXFlag).toBe(TokenProgramFlags.TokenProgram2022);
     });
   });
@@ -227,35 +229,29 @@ describe("initialize pool", () => {
   describe("dynamic config", () => {
     it("initializes a pool from a dynamic config", async () => {
       const config = await dynamicConfig();
-      const { tx, pool, oracle, reserveX, reserveY } =
+      const { instructions, pool, oracle, reserveX, reserveY } =
         await client.pool.initializePoolWithDynamicConfig({
           config,
-          poolCreatorAuthority: creator.publicKey,
+          poolCreatorAuthority: creator,
           tokenXMint,
           tokenYMint,
-          creator: creator.publicKey,
-          payer: payer.publicKey,
+          creator: creator.address,
+          payer,
           parameters: defaultDynamicPoolParameters(SQRT_PRICE_ONE),
         });
 
-      sendTransaction(svm, tx, [payer, creator]);
+      await sendTransaction(svm, instructions, payer);
 
-      expect(pool.toBase58()).toBe(
-        derivePool(config, tokenXMint, tokenYMint).toBase58(),
-      );
-      expect(oracle.toBase58()).toBe(deriveOracle(pool).toBase58());
-      expect(reserveX.toBase58()).toBe(
-        deriveReserve(tokenXMint, pool).toBase58(),
-      );
-      expect(reserveY.toBase58()).toBe(
-        deriveReserve(tokenYMint, pool).toBase58(),
-      );
+      expect(pool).toBe(await derivePool(config, tokenXMint, tokenYMint));
+      expect(oracle).toBe(await deriveOracle(pool));
+      expect(reserveX).toBe(await deriveReserve(tokenXMint, pool));
+      expect(reserveY).toBe(await deriveReserve(tokenYMint, pool));
       expect(accountExists(svm, oracle)).toBe(true);
 
       const poolState = await client.state.fetchPool(pool);
       expect(poolState.poolType).toBe(PoolType.Dynamic);
-      expect(poolState.tokenXMint.toBase58()).toBe(tokenXMint.toBase58());
-      expect(poolState.tokenYMint.toBase58()).toBe(tokenYMint.toBase58());
+      expect(poolState.tokenXMint).toBe(tokenXMint);
+      expect(poolState.tokenYMint).toBe(tokenYMint);
       expect(poolState.tickSpacing).toBe(1);
     });
 
@@ -308,19 +304,20 @@ describe("initialize pool", () => {
 
       for (const [label, params] of cases) {
         const baseFeeParameter = baseFeeParameters(params);
-        const { tx, pool } = await client.pool.initializePoolWithDynamicConfig({
-          config: await dynamicConfig(),
-          poolCreatorAuthority: creator.publicKey,
-          tokenXMint,
-          tokenYMint,
-          creator: creator.publicKey,
-          payer: payer.publicKey,
-          parameters: {
-            ...defaultDynamicPoolParameters(SQRT_PRICE_ONE),
-            poolFees: { baseFeeParameter, dynamicFeeParameter: null },
-          },
-        });
-        sendTransaction(svm, tx, [payer, creator]);
+        const { instructions, pool } =
+          await client.pool.initializePoolWithDynamicConfig({
+            config: await dynamicConfig(),
+            poolCreatorAuthority: creator,
+            tokenXMint,
+            tokenYMint,
+            creator: creator.address,
+            payer,
+            parameters: {
+              ...defaultDynamicPoolParameters(SQRT_PRICE_ONE),
+              poolFees: { baseFeeParameter, dynamicFeeParameter: null },
+            },
+          });
+        await sendTransaction(svm, instructions, payer);
 
         const { baseFee } = (await client.state.fetchPool(pool)).feeConfig;
         expect(baseFee.baseFeeMode, label).toBe(baseFeeParameter.baseFeeMode);
@@ -331,28 +328,29 @@ describe("initialize pool", () => {
     });
 
     it("initializes a pool when token x has a token badge", async () => {
-      const badgeMint = createToken2022WithFreeze(svm, payer);
-      const tokenBadgeX = await createTokenBadge(svm, connection, {
+      const badgeMint = await createToken2022WithFreeze(svm, payer);
+      const tokenBadgeX = await createTokenBadge(svm, {
         tokenMint: badgeMint,
         signer: registryOperator,
         payer,
       });
-      const { tx, pool } = await client.pool.initializePoolWithDynamicConfig({
-        config: await dynamicConfig(),
-        poolCreatorAuthority: creator.publicKey,
-        tokenXMint: badgeMint,
-        tokenYMint: createToken(svm, payer),
-        creator: creator.publicKey,
-        payer: payer.publicKey,
-        parameters: defaultDynamicPoolParameters(SQRT_PRICE_ONE),
-        tokenXProgram: TOKEN_2022_PROGRAM_ID,
-        tokenBadgeX,
-      });
-      sendTransaction(svm, tx, [payer, creator]);
+      const { instructions, pool } =
+        await client.pool.initializePoolWithDynamicConfig({
+          config: await dynamicConfig(),
+          poolCreatorAuthority: creator,
+          tokenXMint: badgeMint,
+          tokenYMint: await createToken(svm, payer),
+          creator: creator.address,
+          payer,
+          parameters: defaultDynamicPoolParameters(SQRT_PRICE_ONE),
+          tokenXProgram: TOKEN_2022_PROGRAM_ADDRESS,
+          tokenBadgeX,
+        });
+      await sendTransaction(svm, instructions, payer);
 
       const poolState = await client.state.fetchPool(pool);
       expect(poolState.poolType).toBe(PoolType.Dynamic);
-      expect(poolState.tokenXMint.toBase58()).toBe(badgeMint.toBase58());
+      expect(poolState.tokenXMint).toBe(badgeMint);
       expect(poolState.tokenXFlag).toBe(TokenProgramFlags.TokenProgram2022);
     });
 
@@ -365,11 +363,11 @@ describe("initialize pool", () => {
         await expect(
           client.pool.initializePoolWithDynamicConfig({
             config,
-            poolCreatorAuthority: creator.publicKey,
+            poolCreatorAuthority: creator,
             tokenXMint,
             tokenYMint,
-            creator: creator.publicKey,
-            payer: payer.publicKey,
+            creator: creator.address,
+            payer,
             parameters: {
               ...defaultDynamicPoolParameters(SQRT_PRICE_ONE),
               ...overrides,
@@ -383,11 +381,11 @@ describe("initialize pool", () => {
       const config = await dynamicConfig();
       const params = {
         config,
-        poolCreatorAuthority: creator.publicKey,
+        poolCreatorAuthority: creator,
         tokenXMint,
         tokenYMint,
-        creator: creator.publicKey,
-        payer: payer.publicKey,
+        creator: creator.address,
+        payer,
         parameters: {
           ...defaultDynamicPoolParameters(SQRT_PRICE_ONE),
           collectFeeMode: CollectFeeMode.OnlyY,
@@ -398,11 +396,12 @@ describe("initialize pool", () => {
         client.pool.initializePoolWithDynamicConfig(params),
       ).rejects.toMatchObject({ code: PoolErrorCode.InvalidTokenBadge });
 
-      const { tx } = await client.pool.initializePoolWithDynamicConfig({
-        ...params,
-        tokenBadgeY: Keypair.generate().publicKey,
-      });
-      expect(tx.instructions).toHaveLength(1);
+      const { instructions } =
+        await client.pool.initializePoolWithDynamicConfig({
+          ...params,
+          tokenBadgeY: (await generateKeyPairSigner()).address,
+        });
+      expect(instructions).toHaveLength(1);
     });
   });
 
@@ -419,31 +418,32 @@ describe("initialize pool", () => {
         PoolExtension.ActivationAccess,
       ]);
       parameters.activationType = ActivationType.Timestamp;
-      parameters.activationPoint = new BN(swapPoint);
+      parameters.activationPoint = BigInt(swapPoint);
       parameters.poolActivation = {
-        whitelistedSwap: PublicKey.default,
-        whitelistedAddLiquidity: PublicKey.default,
-        whitelistedRemoveLiquidity: PublicKey.default,
+        whitelistedSwap: DEFAULT_ADDRESS,
+        whitelistedAddLiquidity: DEFAULT_ADDRESS,
+        whitelistedRemoveLiquidity: DEFAULT_ADDRESS,
         activations: [
           openActivationParameters(),
           timeBasedActivationParameters({
-            swapPoint: new BN(swapPoint),
-            addLiquidityPoint: new BN(addLiquidityPoint),
-            removeLiquidityPoint: new BN(removeLiquidityPoint),
+            swapPoint: BigInt(swapPoint),
+            addLiquidityPoint: BigInt(addLiquidityPoint),
+            removeLiquidityPoint: BigInt(removeLiquidityPoint),
           }),
         ],
       };
 
-      const { tx, pool } = await client.pool.initializePoolWithDynamicConfig({
-        config: await dynamicConfig(),
-        poolCreatorAuthority: creator.publicKey,
-        tokenXMint,
-        tokenYMint,
-        creator: creator.publicKey,
-        payer: payer.publicKey,
-        parameters,
-      });
-      sendTransaction(svm, tx, [payer, creator]);
+      const { instructions, pool } =
+        await client.pool.initializePoolWithDynamicConfig({
+          config: await dynamicConfig(),
+          poolCreatorAuthority: creator,
+          tokenXMint,
+          tokenYMint,
+          creator: creator.address,
+          payer,
+          parameters,
+        });
+      await sendTransaction(svm, instructions, payer);
 
       const { extensions } = await client.state.fetchPoolWithExtensions(pool);
       expect(extensions.activation).toBeDefined();
@@ -451,25 +451,25 @@ describe("initialize pool", () => {
         ActivationMode.TimeBased,
       );
 
-      const gatedNft = Keypair.generate();
+      const gatedNft = await generateKeyPairSigner();
       const gated = await client.position.openPosition({
         pool,
-        owner: creator.publicKey,
-        payer: payer.publicKey,
-        nftMint: gatedNft.publicKey,
+        owner: creator.address,
+        payer,
+        nftMint: gatedNft,
         tickRanges: [{ tickLowerId: -128, tickUpperId: 128 }],
       });
-      sendTransactionExpectingError(
+      await sendTransactionExpectingError(
         svm,
-        gated.tx,
-        [payer, gatedNft],
+        gated.instructions,
+        payer,
         "InvalidActivationAccess",
       );
 
       warpToTime(svm, BigInt(addLiquidityPoint));
       const opened = await openPosition(svm, client, {
         pool,
-        owner: creator.publicKey,
+        owner: creator.address,
         payer,
         tickRanges: [{ tickLowerId: -128, tickUpperId: 128 }],
       });
@@ -479,58 +479,70 @@ describe("initialize pool", () => {
         signer: creator,
         tokenXMint,
         tokenYMint,
-        userTokenX: mintSplTokenTo(svm, payer, tokenXMint, creator.publicKey),
-        userTokenY: mintSplTokenTo(svm, payer, tokenYMint, creator.publicKey),
+        userTokenX: await mintSplTokenTo(
+          svm,
+          payer,
+          tokenXMint,
+          creator.address,
+        ),
+        userTokenY: await mintSplTokenTo(
+          svm,
+          payer,
+          tokenYMint,
+          creator.address,
+        ),
         tickRanges: [{ tickLowerId: -128, tickUpperId: 128 }],
         deposits: [
           {
             positionIndex: 0,
-            maxTokenX: new BN(50_000),
-            maxTokenY: new BN(50_000),
+            maxTokenX: 50_000n,
+            maxTokenY: 50_000n,
           },
         ],
       });
 
-      const swapperTokenX = mintSplTokenTo(
+      const swapperTokenX = await mintSplTokenTo(
         svm,
         payer,
         tokenXMint,
-        payer.publicKey,
+        payer.address,
       );
-      const swapperTokenY = mintSplTokenTo(
+      const swapperTokenY = await mintSplTokenTo(
         svm,
         payer,
         tokenYMint,
-        payer.publicKey,
+        payer.address,
       );
-      const inputAmount = new BN(1_000);
-      const { tx: swapTx } = await client.pool.swap({
+      const inputAmount = 1_000n;
+      const { instructions: swapInstructions } = await client.pool.swap({
         pool,
         tokenXMint,
         tokenYMint,
         userTokenIn: swapperTokenY,
         userTokenOut: swapperTokenX,
-        user: payer.publicKey,
+        user: payer,
         swapForY: false,
         parameters: {
           inputAmount,
-          minimumOutputAmount: new BN(0),
+          minimumOutputAmount: 0n,
         },
-        tickArrays: tickArraysForSwap({
-          pool,
-          poolState: await client.state.fetchPool(pool),
-          swapForY: false,
-        }).tickArrays,
+        tickArrays: (
+          await tickArraysForSwap({
+            pool,
+            poolState: await client.state.fetchPool(pool),
+            swapForY: false,
+          })
+        ).tickArrays,
       });
-      sendTransactionExpectingError(
+      await sendTransactionExpectingError(
         svm,
-        swapTx,
-        [payer],
+        swapInstructions,
+        payer,
         "InvalidActivationAccess",
       );
 
       warpToTime(svm, BigInt(swapPoint));
-      const reserveY = deriveReserve(tokenYMint, pool);
+      const reserveY = await deriveReserve(tokenYMint, pool);
       const reserveYBefore = getTokenAmount(svm, reserveY);
       await swap(svm, client, {
         pool,
@@ -541,9 +553,7 @@ describe("initialize pool", () => {
         userTokenOut: swapperTokenX,
         inputAmount,
       });
-      expect(getTokenAmount(svm, reserveY).sub(reserveYBefore).toString()).toBe(
-        inputAmount.toString(),
-      );
+      expect(getTokenAmount(svm, reserveY) - reserveYBefore).toBe(inputAmount);
     });
 
     it("initializes a bonding-curve activation pool and rejects a position from a non-whitelisted owner", async () => {
@@ -554,25 +564,26 @@ describe("initialize pool", () => {
       // A bonding curve needs a whitelisted depositor to seed the pool, or it
       // could never reach the target price that opens up public deposits.
       parameters.poolActivation = {
-        whitelistedSwap: PublicKey.default,
-        whitelistedAddLiquidity: creator.publicKey,
-        whitelistedRemoveLiquidity: PublicKey.default,
+        whitelistedSwap: DEFAULT_ADDRESS,
+        whitelistedAddLiquidity: creator.address,
+        whitelistedRemoveLiquidity: DEFAULT_ADDRESS,
         activations: [
           openActivationParameters(),
           bondingCurveActivationParameters({ targetIncreaseBps: 10_005 }),
         ],
       };
 
-      const { tx, pool } = await client.pool.initializePoolWithDynamicConfig({
-        config: await dynamicConfig(),
-        poolCreatorAuthority: creator.publicKey,
-        tokenXMint,
-        tokenYMint,
-        creator: creator.publicKey,
-        payer: payer.publicKey,
-        parameters,
-      });
-      sendTransaction(svm, tx, [payer, creator]);
+      const { instructions, pool } =
+        await client.pool.initializePoolWithDynamicConfig({
+          config: await dynamicConfig(),
+          poolCreatorAuthority: creator,
+          tokenXMint,
+          tokenYMint,
+          creator: creator.address,
+          payer,
+          parameters,
+        });
+      await sendTransaction(svm, instructions, payer);
 
       const { extensions } = await client.state.fetchPoolWithExtensions(pool);
       expect(extensions.activation).toBeDefined();
@@ -582,18 +593,18 @@ describe("initialize pool", () => {
 
       // `payer` is not the whitelisted depositor, so it stays gated until the
       // pool reaches the bonding-curve target.
-      const gatedNft = Keypair.generate();
+      const gatedNft = await generateKeyPairSigner();
       const gated = await client.position.openPosition({
         pool,
-        owner: payer.publicKey,
-        payer: payer.publicKey,
-        nftMint: gatedNft.publicKey,
+        owner: payer.address,
+        payer,
+        nftMint: gatedNft,
         tickRanges: [{ tickLowerId: -20, tickUpperId: 20 }],
       });
-      sendTransactionExpectingError(
+      await sendTransactionExpectingError(
         svm,
-        gated.tx,
-        [payer, gatedNft],
+        gated.instructions,
+        payer,
         "InvalidActivationAccess",
       );
     });
@@ -604,23 +615,24 @@ describe("initialize pool", () => {
     parameters.tickSpacing = 10;
     parameters.collectFeeMode = CollectFeeMode.OnlyY;
 
-    const tokenBadgeY = await createTokenBadge(svm, connection, {
+    const tokenBadgeY = await createTokenBadge(svm, {
       tokenMint: tokenYMint,
       signer: registryOperator,
       payer,
     });
 
-    const { tx, pool } = await client.pool.initializePoolWithDynamicConfig({
-      config: await dynamicConfig(),
-      poolCreatorAuthority: creator.publicKey,
-      tokenXMint,
-      tokenYMint,
-      creator: creator.publicKey,
-      payer: payer.publicKey,
-      parameters,
-      tokenBadgeY,
-    });
-    sendTransaction(svm, tx, [payer, creator]);
+    const { instructions, pool } =
+      await client.pool.initializePoolWithDynamicConfig({
+        config: await dynamicConfig(),
+        poolCreatorAuthority: creator,
+        tokenXMint,
+        tokenYMint,
+        creator: creator.address,
+        payer,
+        parameters,
+        tokenBadgeY,
+      });
+    await sendTransaction(svm, instructions, payer);
 
     const poolState = await client.state.fetchPool(pool);
     expect(poolState.tickSpacing).toBe(10);
@@ -629,7 +641,7 @@ describe("initialize pool", () => {
     const tickRanges = [{ tickLowerId: -100, tickUpperId: 100 }];
     const opened = await openPosition(svm, client, {
       pool,
-      owner: creator.publicKey,
+      owner: creator.address,
       payer,
       tickRanges,
     });
@@ -639,60 +651,54 @@ describe("initialize pool", () => {
       signer: creator,
       tokenXMint,
       tokenYMint,
-      userTokenX: mintSplTokenTo(svm, payer, tokenXMint, creator.publicKey),
-      userTokenY: mintSplTokenTo(svm, payer, tokenYMint, creator.publicKey),
+      userTokenX: await mintSplTokenTo(svm, payer, tokenXMint, creator.address),
+      userTokenY: await mintSplTokenTo(svm, payer, tokenYMint, creator.address),
       tickRanges,
       deposits: [
         {
           positionIndex: 0,
-          maxTokenX: new BN(50_000),
-          maxTokenY: new BN(50_000),
+          maxTokenX: 50_000n,
+          maxTokenY: 50_000n,
         },
       ],
     });
     const [position] = await client.state.decodePositions(opened.position);
-    expect(position.unlockedLiquidity.toString()).toBe(
+    expect(position.unlockedLiquidity).toBe(
       getLiquidityFromAmounts({
-        maxTokenX: new BN(50_000),
-        maxTokenY: new BN(50_000),
+        maxTokenX: 50_000n,
+        maxTokenY: 50_000n,
         ...tickRanges[0],
         tickCurrentId: poolState.tickCurrentId,
         currentSqrtPrice: poolState.sqrtPrice,
-      }).toString(),
+      }),
     );
   });
 
   describe("launch pool", () => {
     it("initializes a launch pool when the payer owns both tokens", async () => {
-      const { tx, pool, oracle, reserveX, reserveY } =
+      const { instructions, pool, oracle, reserveX, reserveY } =
         await client.pool.initializeLaunchPool({
           tokenXMint,
           tokenYMint,
-          creator: creator.publicKey,
-          payer: payer.publicKey,
+          creator: creator.address,
+          payer,
           parameters: defaultDynamicPoolParameters(SQRT_PRICE_ONE),
           userTokenX,
           userTokenY,
         });
 
-      sendTransaction(svm, tx, [payer]);
+      await sendTransaction(svm, instructions, payer);
 
-      expect(pool.toBase58()).toBe(
-        deriveLaunchPool(tokenXMint, tokenYMint).toBase58(),
-      );
-      expect(oracle.toBase58()).toBe(deriveOracle(pool).toBase58());
-      expect(reserveX.toBase58()).toBe(
-        deriveReserve(tokenXMint, pool).toBase58(),
-      );
-      expect(reserveY.toBase58()).toBe(
-        deriveReserve(tokenYMint, pool).toBase58(),
-      );
+      expect(pool).toBe(await deriveLaunchPool(tokenXMint, tokenYMint));
+      expect(oracle).toBe(await deriveOracle(pool));
+      expect(reserveX).toBe(await deriveReserve(tokenXMint, pool));
+      expect(reserveY).toBe(await deriveReserve(tokenYMint, pool));
       expect(accountExists(svm, oracle)).toBe(true);
 
       const poolState = await client.state.fetchPool(pool);
       expect(poolState.poolType).toBe(PoolType.LaunchPool);
-      expect(poolState.tokenXMint.toBase58()).toBe(tokenXMint.toBase58());
-      expect(poolState.tokenYMint.toBase58()).toBe(tokenYMint.toBase58());
+      expect(poolState.tokenXMint).toBe(tokenXMint);
+      expect(poolState.tokenYMint).toBe(tokenYMint);
     });
   });
 });

@@ -1,10 +1,9 @@
-import BN from "bn.js";
 import { LIMIT_ORDER_MAX_TICK } from "../constants";
 import { PoolError } from "../errors";
 import { alignTickDown } from "../helpers/tick_array";
 import { assertI32, assertTickSpacing } from "../helpers/validation";
 import { I32_MAX, I32_MIN, safeAdd, safeMul, U64_MAX } from "../math/safe_math";
-import type { RelativeTick, TickLimitOrderAmount } from "../types";
+import type { RelativeTick, TickLimitOrderAmount } from "../generated";
 import type { LiquidityColumn, LiquidityShape } from "./shape";
 
 export type LimitOrderSide = "bid" | "ask";
@@ -45,7 +44,7 @@ export function relativeTickFromSlippage(args: {
 export type ShapeLimitOrderTicks = {
   ticks: TickLimitOrderAmount[];
   /** Sum of the tick amounts, the order's `maxAmount` before transfer fees. */
-  amount: BN;
+  amount: bigint;
 };
 
 function columnMatchesSide(
@@ -85,8 +84,8 @@ function columnMatchesSide(
 export function limitOrderTicksFromShape(args: {
   shape: LiquidityShape;
   side: LimitOrderSide;
-  unitAmount?: BN;
-  totalAmount?: BN;
+  unitAmount?: bigint;
+  totalAmount?: bigint;
   relative?: boolean;
   includeActiveTick?: boolean;
 }): ShapeLimitOrderTicks {
@@ -120,17 +119,21 @@ export function limitOrderTicksFromShape(args: {
   }
 
   const totalWeight = columns.reduce((sum, column) => sum + column.weight, 0);
-  const unitAmount = args.unitAmount ?? args.totalAmount?.divn(totalWeight);
-  if (!unitAmount || unitAmount.lten(0)) {
+  const unitAmount =
+    args.unitAmount ??
+    (args.totalAmount !== undefined && totalWeight > 0
+      ? args.totalAmount / BigInt(totalWeight)
+      : undefined);
+  if (unitAmount === undefined || unitAmount <= 0n) {
     throw PoolError.invalidParameters(
       "unitAmount or totalAmount must be positive",
     );
   }
 
   const ticks: TickLimitOrderAmount[] = [];
-  let total = new BN(0);
+  let total = 0n;
   for (const column of columns) {
-    const amount = safeMul(unitAmount, new BN(column.weight), U64_MAX);
+    const amount = safeMul(unitAmount, BigInt(column.weight), U64_MAX);
     total = safeAdd(total, amount, U64_MAX);
     const id = args.relative
       ? (column.tickId - alignedCurrent) / tickSpacing

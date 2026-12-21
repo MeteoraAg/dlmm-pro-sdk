@@ -1,12 +1,28 @@
-import { BorshAccountsCoder, type Idl } from "@coral-xyz/anchor";
-import type { Layout } from "@coral-xyz/borsh";
+import {
+  containsBytes,
+  type FixedSizeDecoder,
+  type ReadonlyUint8Array,
+} from "@solana/kit";
 import { POOL_EXTENSION_VARIANT_COUNT } from "../constants";
 import { PoolError } from "../errors";
-import DlmmProIDL from "../idl/dlmm-pro/dlmm_pro.json";
+import {
+  getLimitOrderSize,
+  getOracleSize,
+  getPoolDecoder,
+  getPoolSize,
+  getPositionArraySize,
+  getTickArraySize,
+  LIMIT_ORDER_DISCRIMINATOR,
+  ORACLE_DISCRIMINATOR,
+  POOL_DISCRIMINATOR,
+  POSITION_ARRAY_DISCRIMINATOR,
+  TICK_ARRAY_DISCRIMINATOR,
+  type CircuitBreaker,
+  type PoolActivationParameters,
+} from "../generated";
 import {
   PoolExtension,
   type ActionGroup,
-  type CircuitBreaker,
   type DecodedLimitOrderData,
   type DecodedObservation,
   type DecodedPoolExtensions,
@@ -15,8 +31,6 @@ import {
   type DecodedPositionWithReward,
   type DecodedTick,
   type DecodedTickWithReward,
-  type Pool,
-  type PoolActivationParameters,
 } from "../types";
 import {
   LIMIT_ORDER_DATA_LAYOUT,
@@ -30,40 +44,42 @@ import {
 } from "./layouts";
 import { isIntegerIn } from "./validation";
 
-const coder = new BorshAccountsCoder(DlmmProIDL as Idl);
-const POOL_HEADER_SIZE = coder.size("Pool");
-const POSITION_ARRAY_HEADER_SIZE = coder.size("PositionArray");
-const TICK_ARRAY_HEADER_SIZE = coder.size("TickArray");
-const LIMIT_ORDER_HEADER_SIZE = coder.size("LimitOrder");
-const ORACLE_HEADER_SIZE = coder.size("Oracle");
+const POOL_HEADER_SIZE = getPoolSize();
+const POSITION_ARRAY_HEADER_SIZE = getPositionArraySize();
+const TICK_ARRAY_HEADER_SIZE = getTickArraySize();
+const LIMIT_ORDER_HEADER_SIZE = getLimitOrderSize();
+const ORACLE_HEADER_SIZE = getOracleSize();
 
-function assertAccountDiscriminator(data: Buffer, accountName: string): void {
-  const expected = coder.accountDiscriminator(accountName);
-  if (!data.subarray(0, expected.length).equals(expected)) {
+export function assertAccountDiscriminator(
+  data: ReadonlyUint8Array,
+  discriminator: ReadonlyUint8Array,
+  accountName: string,
+): void {
+  if (!containsBytes(data, discriminator, 0)) {
     throw new Error(`Account data is not a ${accountName} account`);
   }
 }
 
 function decodeSeq<T>(
-  layout: Layout<unknown>,
-  data: Buffer,
+  layout: FixedSizeDecoder<T>,
+  data: ReadonlyUint8Array,
   // Includes the 8-byte account discriminator.
   offset: number,
+  discriminator: ReadonlyUint8Array,
   accountName: string,
 ): T[] {
-  assertAccountDiscriminator(data, accountName);
+  assertAccountDiscriminator(data, discriminator, accountName);
   if (data.length < offset) {
     throw new Error(`Account data shorter than ${accountName} header size`);
   }
-  if ((data.length - offset) % layout.span !== 0) {
+  if ((data.length - offset) % layout.fixedSize !== 0) {
     throw new Error(
       `Account data length does not align to ${accountName} element size`,
     );
   }
-  const count = (data.length - offset) / layout.span;
-  return Array.from(
-    { length: count },
-    (_, i) => layout.decode(data, offset + i * layout.span) as T,
+  const count = (data.length - offset) / layout.fixedSize;
+  return Array.from({ length: count }, (_, i) =>
+    layout.decode(data, offset + i * layout.fixedSize),
   );
 }
 
@@ -84,7 +100,8 @@ export function isActionEnabled(
   action: ActionGroup,
 ): boolean {
   return (
-    circuitBreaker === null || !circuitBreaker.disabledActions.testn(action)
+    circuitBreaker === null ||
+    ((circuitBreaker.disabledActions >> BigInt(action)) & 1n) !== 1n
   );
 }
 
@@ -100,44 +117,38 @@ export function encodePoolExtensions(extensions: PoolExtension[]): number {
 }
 
 export function decodePoolExtensionsFromData(
-  data: Buffer,
+  data: ReadonlyUint8Array,
 ): DecodedPoolExtensions {
   if (data.length < POOL_HEADER_SIZE) {
     throw new Error("Account data shorter than Pool header size");
   }
-  const { extensions } = coder.decode<Pool>("Pool", data);
+  assertAccountDiscriminator(data, POOL_DISCRIMINATOR, "Pool");
+  const { extensions } = getPoolDecoder().decode(data);
 
   let offset = POOL_HEADER_SIZE;
   let rewards: DecodedPoolRewardInfo[] | undefined;
   let activation: PoolActivationParameters | undefined;
 
   if (isSupportExtension(extensions, PoolExtension.LiquidityMining)) {
-    if (data.length < offset + POOL_REWARD_LAYOUT.span) {
+    if (data.length < offset + POOL_REWARD_LAYOUT.fixedSize) {
       throw new Error("Pool account missing liquidity mining extension data");
     }
-    rewards = (
-      POOL_REWARD_LAYOUT.decode(data, offset) as {
-        rewards: DecodedPoolRewardInfo[];
-      }
-    ).rewards;
-    offset += POOL_REWARD_LAYOUT.span;
+    rewards = POOL_REWARD_LAYOUT.decode(data, offset).rewards;
+    offset += POOL_REWARD_LAYOUT.fixedSize;
   }
 
   if (isSupportExtension(extensions, PoolExtension.ActivationAccess)) {
-    if (data.length < offset + POOL_ACTIVATION_LAYOUT.span) {
+    if (data.length < offset + POOL_ACTIVATION_LAYOUT.fixedSize) {
       throw new Error("Pool account missing activation access extension data");
     }
-    activation = POOL_ACTIVATION_LAYOUT.decode(
-      data,
-      offset,
-    ) as PoolActivationParameters;
+    activation = POOL_ACTIVATION_LAYOUT.decode(data, offset);
   }
 
   return { extensions, rewards, activation };
 }
 
 export function decodePositionsFromData(
-  data: Buffer,
+  data: ReadonlyUint8Array,
   withReward: boolean,
 ): DecodedPosition[] | DecodedPositionWithReward[] {
   if (withReward) {
@@ -145,6 +156,7 @@ export function decodePositionsFromData(
       POSITION_WITH_REWARD_LAYOUT,
       data,
       POSITION_ARRAY_HEADER_SIZE,
+      POSITION_ARRAY_DISCRIMINATOR,
       "PositionArray",
     );
   }
@@ -152,12 +164,13 @@ export function decodePositionsFromData(
     POSITION_LAYOUT,
     data,
     POSITION_ARRAY_HEADER_SIZE,
+    POSITION_ARRAY_DISCRIMINATOR,
     "PositionArray",
   );
 }
 
 export function decodeTicksFromData(
-  data: Buffer,
+  data: ReadonlyUint8Array,
   withReward: boolean,
 ): DecodedTick[] | DecodedTickWithReward[] {
   if (withReward) {
@@ -165,6 +178,7 @@ export function decodeTicksFromData(
       TICK_WITH_REWARD_LAYOUT,
       data,
       TICK_ARRAY_HEADER_SIZE,
+      TICK_ARRAY_DISCRIMINATOR,
       "TickArray",
     );
   }
@@ -172,26 +186,31 @@ export function decodeTicksFromData(
     TICK_LAYOUT,
     data,
     TICK_ARRAY_HEADER_SIZE,
+    TICK_ARRAY_DISCRIMINATOR,
     "TickArray",
   );
 }
 
 export function decodeLimitOrderDataFromData(
-  data: Buffer,
+  data: ReadonlyUint8Array,
 ): DecodedLimitOrderData[] {
   return decodeSeq<DecodedLimitOrderData>(
     LIMIT_ORDER_DATA_LAYOUT,
     data,
     LIMIT_ORDER_HEADER_SIZE,
+    LIMIT_ORDER_DISCRIMINATOR,
     "LimitOrder",
   );
 }
 
-export function decodeObservationsFromData(data: Buffer): DecodedObservation[] {
+export function decodeObservationsFromData(
+  data: ReadonlyUint8Array,
+): DecodedObservation[] {
   return decodeSeq<DecodedObservation>(
     OBSERVATION_LAYOUT,
     data,
     ORACLE_HEADER_SIZE,
+    ORACLE_DISCRIMINATOR,
     "Oracle",
   );
 }

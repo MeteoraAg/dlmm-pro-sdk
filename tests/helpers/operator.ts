@@ -3,160 +3,195 @@
  * `tests/fixtures/dlmm_pro.so` is built with the `local` feature, which drops
  * the hardcoded admin check so any wallet can create operators.
  */
-import type { Connection, Keypair, PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
+import type { Address, KeyPairSigner } from "@solana/kit";
+import type { LiteSVM } from "litesvm";
 import {
-  createDlmmProProgram,
   deriveDynamicConfig,
+  deriveEventAuthority,
   deriveOperator,
+  derivePoolAuthority,
   deriveStaticConfig,
-  permissionBitmask,
-} from "../../src/helpers";
-import type {
-  DynamicConfigParameters,
-  OperatorPermission,
-  StaticConfigParameters,
+  DLMM_PRO_PROGRAM_ADDRESS,
+  getCreateDynamicConfigInstruction,
+  getCreateOperatorAccountInstruction,
+  getCreateStaticConfigInstruction,
+  getInitializeCircuitBreakerInstruction,
+  getSetCircuitBreakerInstruction,
+  getSetPoolStatusInstruction,
+  type DynamicConfigParameters,
+  type NullableOptions,
+  type OperatorPermission,
+  type StaticConfigParameters,
 } from "../../src";
+import { permissionBitmask } from "../../src/helpers/permissions";
 import { OPERATOR_PERMISSION_COUNT } from "./constants";
-import type { LiteSVM } from "./litesvm";
 import { defaultStaticConfigArgs } from "./setup";
 import { sendTransaction } from "./svm";
 
-function operatorSigners(operator: Keypair, payer: Keypair): Keypair[] {
-  return operator.publicKey.equals(payer.publicKey)
-    ? [operator]
-    : [payer, operator];
-}
-
 export async function createWhitelistOperator(
   svm: LiteSVM,
-  connection: Connection,
-  admin: Keypair,
-  whitelistedAddress: PublicKey,
+  admin: KeyPairSigner,
+  whitelistedAddress: Address,
   permissions: OperatorPermission[],
-): Promise<PublicKey> {
-  const operator = deriveOperator(whitelistedAddress);
-  const tx = await createDlmmProProgram(connection)
-    .methods.createOperatorAccount(
-      new BN(permissionBitmask(permissions, OPERATOR_PERMISSION_COUNT)),
-    )
-    .accountsPartial({
-      operator,
-      whitelistedAddress,
-      signer: admin.publicKey,
-      payer: admin.publicKey,
-    })
-    .transaction();
-  tx.feePayer = admin.publicKey;
-  sendTransaction(svm, tx, [admin]);
+): Promise<Address> {
+  const operator = await deriveOperator(whitelistedAddress);
+  await sendTransaction(
+    svm,
+    [
+      getCreateOperatorAccountInstruction({
+        operator,
+        whitelistedAddress,
+        signer: admin,
+        payer: admin,
+        permission: permissionBitmask(permissions, OPERATOR_PERMISSION_COUNT),
+      }),
+    ],
+    admin,
+  );
   return operator;
 }
 
 export async function createStaticConfig(
   svm: LiteSVM,
-  connection: Connection,
-  operator: Keypair,
-  payer: Keypair,
-  index: BN,
-  parameters: StaticConfigParameters = defaultStaticConfigArgs(),
-): Promise<PublicKey> {
-  const config = deriveStaticConfig(index);
-  const tx = await createDlmmProProgram(connection)
-    .methods.createStaticConfig(index, parameters)
-    .accountsPartial({
-      config,
-      operator: deriveOperator(operator.publicKey),
-      signer: operator.publicKey,
-      payer: payer.publicKey,
-    })
-    .transaction();
-  tx.feePayer = payer.publicKey;
-  sendTransaction(svm, tx, operatorSigners(operator, payer));
+  operator: KeyPairSigner,
+  payer: KeyPairSigner,
+  index: bigint,
+  parameters: NullableOptions<StaticConfigParameters> = defaultStaticConfigArgs(),
+): Promise<Address> {
+  const [config, operatorPda, eventAuthority] = await Promise.all([
+    deriveStaticConfig(index),
+    deriveOperator(operator.address),
+    deriveEventAuthority(),
+  ]);
+  await sendTransaction(
+    svm,
+    [
+      getCreateStaticConfigInstruction({
+        config,
+        operator: operatorPda,
+        signer: operator,
+        payer,
+        eventAuthority,
+        program: DLMM_PRO_PROGRAM_ADDRESS,
+        index,
+        configParameters: parameters,
+      }),
+    ],
+    payer,
+  );
   return config;
 }
 
 export async function createDynamicConfig(
   svm: LiteSVM,
-  connection: Connection,
-  operator: Keypair,
-  payer: Keypair,
-  index: BN,
-  poolCreatorAuthority: PublicKey,
+  operator: KeyPairSigner,
+  payer: KeyPairSigner,
+  index: bigint,
+  poolCreatorAuthority: Address,
   parameters: DynamicConfigParameters = {
-    permission: new BN(0),
+    permission: 0n,
     partnerFeeBps: 0,
   },
-): Promise<PublicKey> {
-  const config = deriveDynamicConfig(poolCreatorAuthority, index);
-  const tx = await createDlmmProProgram(connection)
-    .methods.createDynamicConfig(index, parameters)
-    .accountsPartial({
-      config,
-      operator: deriveOperator(operator.publicKey),
-      signer: operator.publicKey,
-      payer: payer.publicKey,
-      poolCreatorAuthority,
-    })
-    .transaction();
-  tx.feePayer = payer.publicKey;
-  sendTransaction(svm, tx, operatorSigners(operator, payer));
+): Promise<Address> {
+  const [config, operatorPda, eventAuthority] = await Promise.all([
+    deriveDynamicConfig(poolCreatorAuthority, index),
+    deriveOperator(operator.address),
+    deriveEventAuthority(),
+  ]);
+  await sendTransaction(
+    svm,
+    [
+      getCreateDynamicConfigInstruction({
+        config,
+        operator: operatorPda,
+        signer: operator,
+        payer,
+        poolCreatorAuthority,
+        eventAuthority,
+        program: DLMM_PRO_PROGRAM_ADDRESS,
+        index,
+        configParameters: parameters,
+      }),
+    ],
+    payer,
+  );
   return config;
 }
 
 export async function initializeCircuitBreaker(
   svm: LiteSVM,
-  connection: Connection,
-  signer: Keypair,
+  signer: KeyPairSigner,
 ): Promise<void> {
-  const tx = await createDlmmProProgram(connection)
-    .methods.initializeCircuitBreaker()
-    .accountsPartial({
-      operator: deriveOperator(signer.publicKey),
-      signer: signer.publicKey,
-      payer: signer.publicKey,
-    })
-    .transaction();
-  tx.feePayer = signer.publicKey;
-  sendTransaction(svm, tx, [signer]);
+  const [poolAuthority, operator] = await Promise.all([
+    derivePoolAuthority(),
+    deriveOperator(signer.address),
+  ]);
+  await sendTransaction(
+    svm,
+    [
+      getInitializeCircuitBreakerInstruction({
+        poolAuthority,
+        operator,
+        signer,
+        payer: signer,
+      }),
+    ],
+    signer,
+  );
 }
 
 export async function setCircuitBreaker(
   svm: LiteSVM,
-  connection: Connection,
   args: {
-    signer: Keypair;
-    disabledActions: BN;
-    expectedNonce: BN;
+    signer: KeyPairSigner;
+    disabledActions: bigint;
+    expectedNonce: bigint;
   },
 ): Promise<void> {
-  const tx = await createDlmmProProgram(connection)
-    .methods.setCircuitBreaker(args.disabledActions, args.expectedNonce)
-    .accountsPartial({
-      operator: deriveOperator(args.signer.publicKey),
-      signer: args.signer.publicKey,
-    })
-    .transaction();
-  tx.feePayer = args.signer.publicKey;
-  sendTransaction(svm, tx, [args.signer]);
+  const [operator, eventAuthority] = await Promise.all([
+    deriveOperator(args.signer.address),
+    deriveEventAuthority(),
+  ]);
+  await sendTransaction(
+    svm,
+    [
+      getSetCircuitBreakerInstruction({
+        operator,
+        signer: args.signer,
+        eventAuthority,
+        program: DLMM_PRO_PROGRAM_ADDRESS,
+        disabledActions: args.disabledActions,
+        expectedNonce: args.expectedNonce,
+      }),
+    ],
+    args.signer,
+  );
 }
 
 export async function setPoolStatus(
   svm: LiteSVM,
-  connection: Connection,
   args: {
-    pool: PublicKey;
-    signer: Keypair;
+    pool: Address;
+    signer: KeyPairSigner;
     status: number;
   },
 ): Promise<void> {
-  const tx = await createDlmmProProgram(connection)
-    .methods.setPoolStatus(args.status)
-    .accountsPartial({
-      pool: args.pool,
-      operator: deriveOperator(args.signer.publicKey),
-      signer: args.signer.publicKey,
-    })
-    .transaction();
-  tx.feePayer = args.signer.publicKey;
-  sendTransaction(svm, tx, [args.signer]);
+  const [operator, eventAuthority] = await Promise.all([
+    deriveOperator(args.signer.address),
+    deriveEventAuthority(),
+  ]);
+  await sendTransaction(
+    svm,
+    [
+      getSetPoolStatusInstruction({
+        pool: args.pool,
+        operator,
+        signer: args.signer,
+        eventAuthority,
+        program: DLMM_PRO_PROGRAM_ADDRESS,
+        status: args.status,
+      }),
+    ],
+    args.signer,
+  );
 }

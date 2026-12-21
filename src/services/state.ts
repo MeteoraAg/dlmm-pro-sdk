@@ -1,39 +1,36 @@
-import type { Program } from "@coral-xyz/anchor";
 import {
-  PublicKey,
-  type AccountInfo,
-  type Commitment,
-  type Connection,
-} from "@solana/web3.js";
-import { ACCESS_REGISTRY_PROGRAM_ID } from "../constants";
+  fetchEncodedAccount,
+  fetchEncodedAccounts,
+  type Address,
+  type Decoder,
+  type MaybeEncodedAccount,
+  type ReadonlyUint8Array,
+} from "@solana/kit";
+import { ACCESS_REGISTRY_PROGRAM_ADDRESS } from "../constants";
 import type { DlmmProProvider } from "../dlmm_pro";
-import { createAccessRegistryProgram } from "../helpers/create_program";
 import {
-  derivePoolAuthority,
-  deriveTickArrayBitmapExtension,
-} from "../helpers/pda";
-import type { AccessRegistry } from "../idl/access-registry/access_registry";
-import type { DlmmPro } from "../idl/dlmm-pro/dlmm_pro";
-import {
-  decodeLimitOrderDataFromData,
-  decodeObservationsFromData,
-  decodePoolExtensionsFromData,
-  decodePositionsFromData,
-  decodeTicksFromData,
-  isSupportExtension,
-} from "../helpers/codec";
-import {
-  PoolExtension,
+  CIRCUIT_BREAKER_DISCRIMINATOR,
+  DYNAMIC_CONFIG_DISCRIMINATOR,
+  getCircuitBreakerDecoder,
+  getDynamicConfigDecoder,
+  getLimitOrderDecoder,
+  getOperatorDecoder,
+  getOracleDecoder,
+  getPoolDecoder,
+  getPositionArrayDecoder,
+  getStaticConfigDecoder,
+  getTickArrayBitmapExtensionDecoder,
+  getTickArrayDecoder,
+  getTokenBadgeDecoder,
+  LIMIT_ORDER_DISCRIMINATOR,
+  OPERATOR_DISCRIMINATOR,
+  ORACLE_DISCRIMINATOR,
+  POOL_DISCRIMINATOR,
+  POSITION_ARRAY_DISCRIMINATOR,
+  STATIC_CONFIG_DISCRIMINATOR,
+  TICK_ARRAY_BITMAP_EXTENSION_DISCRIMINATOR,
+  TICK_ARRAY_DISCRIMINATOR,
   type CircuitBreaker,
-  type DecodePositionsOpts,
-  type DecodeTicksOpts,
-  type DecodedLimitOrderData,
-  type DecodedObservation,
-  type DecodedPoolExtensions,
-  type DecodedPosition,
-  type DecodedPositionWithReward,
-  type DecodedTick,
-  type DecodedTickWithReward,
   type DynamicConfig,
   type LimitOrder,
   type Operator,
@@ -44,67 +41,138 @@ import {
   type TickArray,
   type TickArrayBitmapExtension,
   type TokenBadge,
+} from "../generated";
+import type { DlmmProRpc } from "../helpers/account_reads";
+import {
+  assertAccountDiscriminator,
+  decodeLimitOrderDataFromData,
+  decodeObservationsFromData,
+  decodePoolExtensionsFromData,
+  decodePositionsFromData,
+  decodeTicksFromData,
+  isSupportExtension,
+} from "../helpers/codec";
+import {
+  derivePoolAuthority,
+  deriveTickArrayBitmapExtension,
+} from "../helpers/pda";
+import {
+  PoolExtension,
+  type DecodePositionsOpts,
+  type DecodeTicksOpts,
+  type DecodedLimitOrderData,
+  type DecodedObservation,
+  type DecodedPoolExtensions,
+  type DecodedPosition,
+  type DecodedPositionWithReward,
+  type DecodedTick,
+  type DecodedTickWithReward,
 } from "../types";
 
+function accountDecoder<T>(
+  name: string,
+  discriminator: ReadonlyUint8Array,
+  decoder: Decoder<T>,
+): (data: ReadonlyUint8Array) => T {
+  return (data) => {
+    assertAccountDiscriminator(data, discriminator, name);
+    return decoder.decode(data);
+  };
+}
+
+const decodePool = accountDecoder("Pool", POOL_DISCRIMINATOR, getPoolDecoder());
+const decodeStaticConfig = accountDecoder(
+  "StaticConfig",
+  STATIC_CONFIG_DISCRIMINATOR,
+  getStaticConfigDecoder(),
+);
+const decodeDynamicConfig = accountDecoder(
+  "DynamicConfig",
+  DYNAMIC_CONFIG_DISCRIMINATOR,
+  getDynamicConfigDecoder(),
+);
+const decodePositionArray = accountDecoder(
+  "PositionArray",
+  POSITION_ARRAY_DISCRIMINATOR,
+  getPositionArrayDecoder(),
+);
+const decodeLimitOrder = accountDecoder(
+  "LimitOrder",
+  LIMIT_ORDER_DISCRIMINATOR,
+  getLimitOrderDecoder(),
+);
+const decodeTickArray = accountDecoder(
+  "TickArray",
+  TICK_ARRAY_DISCRIMINATOR,
+  getTickArrayDecoder(),
+);
+const decodeTickArrayBitmapExtension = accountDecoder(
+  "TickArrayBitmapExtension",
+  TICK_ARRAY_BITMAP_EXTENSION_DISCRIMINATOR,
+  getTickArrayBitmapExtensionDecoder(),
+);
+const decodeOperator = accountDecoder(
+  "Operator",
+  OPERATOR_DISCRIMINATOR,
+  getOperatorDecoder(),
+);
+const decodeOracle = accountDecoder(
+  "Oracle",
+  ORACLE_DISCRIMINATOR,
+  getOracleDecoder(),
+);
+const decodeCircuitBreaker = accountDecoder(
+  "CircuitBreaker",
+  CIRCUIT_BREAKER_DISCRIMINATOR,
+  getCircuitBreakerDecoder(),
+);
+
+// The access registry's TokenBadge has the layout of the type the dlmm-pro IDL
+// declares, behind the account discriminator of its own program.
+const TOKEN_BADGE_DISCRIMINATOR = new Uint8Array([
+  116, 219, 204, 229, 249, 116, 255, 150,
+]);
+
 export class StateService {
-  private readonly program: Program<DlmmPro>;
-  private readonly accessRegistry: Program<AccessRegistry>;
-  private readonly commitment: Commitment;
-  private readonly connection: Connection;
+  private readonly rpc: DlmmProRpc;
+  private readonly programAddress: Address;
 
   constructor(provider: DlmmProProvider) {
-    this.program = provider.program;
-    this.accessRegistry = createAccessRegistryProgram(provider.connection);
-    this.commitment = provider.commitment;
-    this.connection = provider.connection;
+    this.rpc = provider.rpc;
+    this.programAddress = provider.programAddress;
   }
 
   private async getAccountData(
-    address: PublicKey,
-    owner = this.program.programId,
-  ): Promise<Buffer> {
-    return this.ownedData(
-      address,
-      await this.connection.getAccountInfo(address, this.commitment),
-      owner,
-    );
+    address: Address,
+    owner = this.programAddress,
+  ): Promise<ReadonlyUint8Array> {
+    return this.ownedData(await fetchEncodedAccount(this.rpc, address), owner);
   }
 
   private ownedData(
-    address: PublicKey,
-    info: AccountInfo<Buffer> | null,
-    owner: PublicKey,
-  ): Buffer {
-    if (!info) {
-      throw new Error(`Account not found: ${address.toBase58()}`);
+    account: MaybeEncodedAccount,
+    owner: Address,
+  ): ReadonlyUint8Array {
+    if (!account.exists) {
+      throw new Error(`Account not found: ${account.address}`);
     }
-    if (!info.owner.equals(owner)) {
-      throw new Error(
-        `Account ${address.toBase58()} is not owned by ${owner.toBase58()}`,
-      );
+    if (account.programAddress !== owner) {
+      throw new Error(`Account ${account.address} is not owned by ${owner}`);
     }
-    return info.data;
+    return account.data;
   }
 
-  private async fetchAccount<T>(
-    address: PublicKey,
-    accountName: string,
-  ): Promise<T> {
-    const data = await this.getAccountData(address);
-    return this.program.coder.accounts.decode<T>(accountName, data);
+  async fetchPool(poolAddress: Address): Promise<Pool> {
+    return decodePool(await this.getAccountData(poolAddress));
   }
 
-  async fetchPool(poolAddress: PublicKey): Promise<Pool> {
-    return this.fetchAccount(poolAddress, "pool");
-  }
-
-  async fetchPoolWithExtensions(poolAddress: PublicKey): Promise<{
+  async fetchPoolWithExtensions(poolAddress: Address): Promise<{
     pool: Pool;
     extensions: DecodedPoolExtensions;
   }> {
     const data = await this.getAccountData(poolAddress);
     return {
-      pool: this.program.coder.accounts.decode<Pool>("pool", data),
+      pool: decodePool(data),
       extensions: decodePoolExtensionsFromData(data),
     };
   }
@@ -113,53 +181,51 @@ export class StateService {
    * The pool with its extensions, and its tick array bitmap extension, in one
    * read. `tickArrayBitmapExtension` is `null` when the pool has none.
    */
-  async fetchPoolAndTickArrayBitmapExtension(poolAddress: PublicKey): Promise<{
+  async fetchPoolAndTickArrayBitmapExtension(poolAddress: Address): Promise<{
     pool: Pool;
     extensions: DecodedPoolExtensions;
     tickArrayBitmapExtension: TickArrayBitmapExtension | null;
   }> {
-    const programId = this.program.programId;
-    const extensionAddress = deriveTickArrayBitmapExtension(
+    const programAddress = this.programAddress;
+    const extensionAddress = await deriveTickArrayBitmapExtension(
       poolAddress,
-      programId,
+      programAddress,
     );
-    const [poolInfo, extensionInfo] =
-      await this.connection.getMultipleAccountsInfo(
-        [poolAddress, extensionAddress],
-        this.commitment,
-      );
-    const data = this.ownedData(poolAddress, poolInfo, programId);
-    const pool = this.program.coder.accounts.decode<Pool>("pool", data);
+    const [poolAccount, extensionAccount] = await fetchEncodedAccounts(
+      this.rpc,
+      [poolAddress, extensionAddress],
+    );
+    const data = this.ownedData(poolAccount, programAddress);
+    const pool = decodePool(data);
     return {
       pool,
       extensions: decodePoolExtensionsFromData(data),
       tickArrayBitmapExtension:
         pool.isBitmapExtensionInitialized === 1
-          ? this.program.coder.accounts.decode<TickArrayBitmapExtension>(
-              "tickArrayBitmapExtension",
-              this.ownedData(extensionAddress, extensionInfo, programId),
+          ? decodeTickArrayBitmapExtension(
+              this.ownedData(extensionAccount, programAddress),
             )
           : null,
     };
   }
 
-  async fetchStaticConfig(configAddress: PublicKey): Promise<StaticConfig> {
-    return this.fetchAccount(configAddress, "staticConfig");
+  async fetchStaticConfig(configAddress: Address): Promise<StaticConfig> {
+    return decodeStaticConfig(await this.getAccountData(configAddress));
   }
 
-  async fetchDynamicConfig(configAddress: PublicKey): Promise<DynamicConfig> {
-    return this.fetchAccount(configAddress, "dynamicConfig");
+  async fetchDynamicConfig(configAddress: Address): Promise<DynamicConfig> {
+    return decodeDynamicConfig(await this.getAccountData(configAddress));
   }
 
   async fetchPositionArray(
-    positionArrayAddress: PublicKey,
+    positionArrayAddress: Address,
   ): Promise<PositionArray> {
-    return this.fetchAccount(positionArrayAddress, "positionArray");
+    return decodePositionArray(await this.getAccountData(positionArrayAddress));
   }
 
   /** `withReward` must match the pool's liquidity-mining extension bit. */
   async fetchPositionArrayWithPositions(
-    positionArrayAddress: PublicKey,
+    positionArrayAddress: Address,
     opts: { withReward: boolean },
   ): Promise<{
     positionArray: PositionArray;
@@ -167,10 +233,7 @@ export class StateService {
   }> {
     const data = await this.getAccountData(positionArrayAddress);
     return {
-      positionArray: this.program.coder.accounts.decode<PositionArray>(
-        "positionArray",
-        data,
-      ),
+      positionArray: decodePositionArray(data),
       positions: decodePositionsFromData(data, opts.withReward),
     };
   }
@@ -180,35 +243,24 @@ export class StateService {
    * decoded with the pool's liquidity-mining extension bit.
    */
   async fetchPoolAndPositionArray(
-    poolAddress: PublicKey,
-    positionArrayAddress: PublicKey,
+    poolAddress: Address,
+    positionArrayAddress: Address,
   ): Promise<{
     pool: Pool;
     positionArray: PositionArray;
     positions: DecodedPosition[] | DecodedPositionWithReward[];
   }> {
-    const [poolInfo, positionArrayInfo] =
-      await this.connection.getMultipleAccountsInfo(
-        [poolAddress, positionArrayAddress],
-        this.commitment,
-      );
-    const programId = this.program.programId;
-    const pool = this.program.coder.accounts.decode<Pool>(
-      "pool",
-      this.ownedData(poolAddress, poolInfo, programId),
+    const [poolAccount, positionArrayAccount] = await fetchEncodedAccounts(
+      this.rpc,
+      [poolAddress, positionArrayAddress],
     );
-    const data = this.ownedData(
-      positionArrayAddress,
-      positionArrayInfo,
-      programId,
-    );
-    const positionArray = this.program.coder.accounts.decode<PositionArray>(
-      "positionArray",
-      data,
-    );
-    if (!positionArray.pool.equals(poolAddress)) {
+    const programAddress = this.programAddress;
+    const pool = decodePool(this.ownedData(poolAccount, programAddress));
+    const data = this.ownedData(positionArrayAccount, programAddress);
+    const positionArray = decodePositionArray(data);
+    if (positionArray.pool !== poolAddress) {
       throw new Error(
-        `Position ${positionArrayAddress.toBase58()} does not belong to pool ${poolAddress.toBase58()}`,
+        `Position ${positionArrayAddress} does not belong to pool ${poolAddress}`,
       );
     }
     return {
@@ -221,16 +273,16 @@ export class StateService {
     };
   }
 
-  async fetchLimitOrder(limitOrderAddress: PublicKey): Promise<LimitOrder> {
-    return this.fetchAccount(limitOrderAddress, "limitOrder");
+  async fetchLimitOrder(limitOrderAddress: Address): Promise<LimitOrder> {
+    return decodeLimitOrder(await this.getAccountData(limitOrderAddress));
   }
 
-  async fetchTickArray(tickArrayAddress: PublicKey): Promise<TickArray> {
-    return this.fetchAccount(tickArrayAddress, "tickArray");
+  async fetchTickArray(tickArrayAddress: Address): Promise<TickArray> {
+    return decodeTickArray(await this.getAccountData(tickArrayAddress));
   }
 
   async fetchTickArraysWithTicks(
-    tickArrayAddresses: PublicKey[],
+    tickArrayAddresses: Address[],
     opts: DecodeTicksOpts,
   ): Promise<
     {
@@ -241,45 +293,42 @@ export class StateService {
     if (tickArrayAddresses.length === 0) {
       return [];
     }
-    const infos = await this.connection.getMultipleAccountsInfo(
-      tickArrayAddresses,
-      this.commitment,
-    );
-    return infos.map((info, index) => {
-      const data = this.ownedData(
-        tickArrayAddresses[index],
-        info,
-        this.program.programId,
-      );
+    const accounts = await fetchEncodedAccounts(this.rpc, tickArrayAddresses);
+    return accounts.map((account) => {
+      const data = this.ownedData(account, this.programAddress);
       return {
-        tickArray: this.program.coder.accounts.decode<TickArray>(
-          "tickArray",
-          data,
-        ),
+        tickArray: decodeTickArray(data),
         ticks: decodeTicksFromData(data, opts.withReward),
       };
     });
   }
 
   async fetchTickArrayBitmapExtension(
-    extensionAddress: PublicKey,
+    extensionAddress: Address,
   ): Promise<TickArrayBitmapExtension> {
-    return this.fetchAccount(extensionAddress, "tickArrayBitmapExtension");
-  }
-
-  async fetchTokenBadge(address: PublicKey): Promise<TokenBadge> {
-    return this.accessRegistry.coder.accounts.decode<TokenBadge>(
-      "tokenBadge",
-      await this.getAccountData(address, ACCESS_REGISTRY_PROGRAM_ID),
+    return decodeTickArrayBitmapExtension(
+      await this.getAccountData(extensionAddress),
     );
   }
 
-  async fetchOperator(operatorAddress: PublicKey): Promise<Operator> {
-    return this.fetchAccount(operatorAddress, "operator");
+  async fetchTokenBadge(address: Address): Promise<TokenBadge> {
+    const data = await this.getAccountData(
+      address,
+      ACCESS_REGISTRY_PROGRAM_ADDRESS,
+    );
+    assertAccountDiscriminator(data, TOKEN_BADGE_DISCRIMINATOR, "TokenBadge");
+    return getTokenBadgeDecoder().decode(
+      data,
+      TOKEN_BADGE_DISCRIMINATOR.length,
+    );
   }
 
-  async fetchOracle(oracleAddress: PublicKey): Promise<Oracle> {
-    return this.fetchAccount(oracleAddress, "oracle");
+  async fetchOperator(operatorAddress: Address): Promise<Operator> {
+    return decodeOperator(await this.getAccountData(operatorAddress));
+  }
+
+  async fetchOracle(oracleAddress: Address): Promise<Oracle> {
+    return decodeOracle(await this.getAccountData(oracleAddress));
   }
 
   /**
@@ -287,30 +336,24 @@ export class StateService {
    * operator initializes it: the pool authority is a system account then.
    */
   async fetchCircuitBreaker(): Promise<CircuitBreaker | null> {
-    const info = await this.connection.getAccountInfo(
-      derivePoolAuthority(this.program.programId),
-      this.commitment,
+    const account = await fetchEncodedAccount(
+      this.rpc,
+      await derivePoolAuthority(this.programAddress),
     );
-    if (!info || !info.owner.equals(this.program.programId)) {
+    if (!account.exists || account.programAddress !== this.programAddress) {
       return null;
     }
-    return this.program.coder.accounts.decode<CircuitBreaker>(
-      "circuitBreaker",
-      info.data,
-    );
+    return decodeCircuitBreaker(account.data);
   }
 
   async decodePositions(
-    positionArrayAddress: PublicKey,
+    positionArrayAddress: Address,
     opts: DecodePositionsOpts = {},
   ): Promise<DecodedPosition[] | DecodedPositionWithReward[]> {
     const data = await this.getAccountData(positionArrayAddress);
     let withReward = opts.withReward;
     if (withReward === undefined) {
-      const positionArray = this.program.coder.accounts.decode<PositionArray>(
-        "positionArray",
-        data,
-      );
+      const positionArray = decodePositionArray(data);
       const pool = await this.fetchPool(positionArray.pool);
       withReward = isSupportExtension(
         pool.extensions,
@@ -322,7 +365,7 @@ export class StateService {
 
   /** `withReward` must match the pool's liquidity-mining extension bit. */
   async decodeTicks(
-    tickArrayAddress: PublicKey,
+    tickArrayAddress: Address,
     opts: DecodeTicksOpts,
   ): Promise<DecodedTick[] | DecodedTickWithReward[]> {
     const data = await this.getAccountData(tickArrayAddress);
@@ -330,14 +373,14 @@ export class StateService {
   }
 
   async decodeLimitOrderData(
-    limitOrderAddress: PublicKey,
+    limitOrderAddress: Address,
   ): Promise<DecodedLimitOrderData[]> {
     const data = await this.getAccountData(limitOrderAddress);
     return decodeLimitOrderDataFromData(data);
   }
 
   async decodeObservations(
-    oracleAddress: PublicKey,
+    oracleAddress: Address,
   ): Promise<DecodedObservation[]> {
     const data = await this.getAccountData(oracleAddress);
     return decodeObservationsFromData(data);

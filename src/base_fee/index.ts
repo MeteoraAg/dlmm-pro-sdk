@@ -1,10 +1,6 @@
-import BN from "bn.js";
 import { PoolError } from "../errors";
-import {
-  BaseFeeMode,
-  type BaseFeeConfig,
-  type BaseFeeConfigParameters,
-} from "../types";
+import type { BaseFeeConfig, BaseFeeConfigParameters } from "../generated";
+import { BaseFeeMode } from "../types";
 import { FixedBaseFeeHandler, fixedBaseFeeParameters } from "./fixed_base_fee";
 import {
   FeeMarketCapScheduler,
@@ -25,11 +21,11 @@ export * from "./market_cap_scheduler_base_fee";
 export interface BaseFeeHandler {
   validate(): void;
   getBaseFeeNumerator(
-    currentPoint: BN,
-    activationPoint: BN,
-    initSqrtPrice: BN,
-    currentSqrtPrice: BN,
-  ): BN;
+    currentPoint: bigint,
+    activationPoint: bigint,
+    initSqrtPrice: bigint,
+    currentSqrtPrice: bigint,
+  ): bigint;
 }
 
 export function getBaseFeeHandler(baseFee: BaseFeeConfig): BaseFeeHandler {
@@ -71,11 +67,11 @@ export function baseFeeParameters(
 
 export function getBaseFeeNumerator(
   baseFee: BaseFeeConfig,
-  currentPoint: BN,
-  activationPoint: BN,
-  initSqrtPrice: BN,
-  currentSqrtPrice: BN,
-): BN {
+  currentPoint: bigint,
+  activationPoint: bigint,
+  initSqrtPrice: bigint,
+  currentSqrtPrice: bigint,
+): bigint {
   return getBaseFeeHandler(baseFee).getBaseFeeNumerator(
     currentPoint,
     activationPoint,

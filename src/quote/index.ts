@@ -1,8 +1,8 @@
-import type { Mint } from "@solana/spl-token";
-import { PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
+import type { Account, Address } from "@solana/kit";
+import type { Mint } from "@solana-program/token-2022";
 import { getActivationHandler, getCurrentPoint } from "../activation";
 import {
+  DEFAULT_ADDRESS,
   HOST_FEE_BPS,
   LIMIT_ORDER_PROTOCOL_FEE_BPS,
   MAX_BASIS_POINT,
@@ -10,6 +10,11 @@ import {
   MM_PROTOCOL_FEE_BPS,
 } from "../constants";
 import { PoolError } from "../errors";
+import type {
+  Pool,
+  PoolActivationParameters,
+  TickArrayBitmapExtension,
+} from "../generated";
 import { isSupportExtension } from "../helpers/codec";
 import { tickIndexFromId } from "../helpers/tick_array";
 import { assertTickIdLimit } from "../helpers/validation";
@@ -18,6 +23,7 @@ import {
   getSqrtPriceFromTickId,
   getTotalTradingFeeNumerator,
   isDynamicFeeEnabled,
+  minBigInt,
   safeAdd,
   safeSub,
   tickIdFromSqrtPrice,
@@ -38,9 +44,6 @@ import {
   Rounding,
   TokenProgramFlags,
   type DecodedTick,
-  type Pool,
-  type PoolActivationParameters,
-  type TickArrayBitmapExtension,
 } from "../types";
 import { getNonZeroLiquidityNextIndex } from "./bitmap_traversal";
 import {
@@ -63,13 +66,13 @@ export {
 } from "./transfer_fee";
 
 export type QuoteTickArray = {
-  pool: PublicKey;
+  pool: Address;
   tickIndex: number;
   ticks: DecodedTick[];
 };
 
 export type QuoteExactInParams = {
-  poolAddress: PublicKey;
+  poolAddress: Address;
   pool: Pool;
   /**
    * Pool activation extension (from `decodePoolExtensionsFromData`); required
@@ -85,25 +88,25 @@ export type QuoteExactInParams = {
   tickArrays: QuoteTickArray[];
   bitmapExtension?: TickArrayBitmapExtension | null;
   /** Input amount before the input mint's transfer fee. */
-  inputAmount: BN;
+  inputAmount: bigint;
   swapForY: boolean;
   hasReferral: boolean;
   /**
    * The swapping wallet; only used to honor the whitelisted-swap bypass
    * during pre-activation.
    */
-  swapper?: PublicKey | null;
-  currentSlot: BN;
-  currentTimestamp: BN;
+  swapper?: Address | null;
+  currentSlot: bigint;
+  currentTimestamp: bigint;
   epoch: bigint;
   /**
-   * Unpacked input mint (`unpackMint`). Required when the input token is
-   * Token-2022, otherwise the quote throws `InvalidParameters`; may be `null`
-   * for SPL Token mints.
+   * Input mint account (`fetchMint` of `@solana-program/token-2022`).
+   * Required when the input token is Token-2022, otherwise the quote throws
+   * `InvalidParameters`; may be `null` for SPL Token mints.
    */
-  inputMint?: Mint | null;
-  /** Unpacked output mint; same contract as `inputMint`. */
-  outputMint?: Mint | null;
+  inputMint?: Account<Mint> | null;
+  /** Output mint account; same contract as `inputMint`. */
+  outputMint?: Account<Mint> | null;
 };
 
 export type QuotePartialFillParams = QuoteExactInParams & {
@@ -117,39 +120,39 @@ export type QuotePartialFillParams = QuoteExactInParams & {
 
 type QuoteOutcome = {
   /** Output the pool sends, before `transferFeeOut`. */
-  outAmount: BN;
+  outAmount: bigint;
   /** Output mint transfer fee on `outAmount`, as `EvtSwap.transferFeeOut`. */
-  transferFeeOut: BN;
+  transferFeeOut: bigint;
   /**
    * What the user receives, as `EvtSwap.amountOut`. The program compares it
    * against `minimumOutputAmount`.
    */
-  transferFeeExcludedOutAmount: BN;
-  mmFee: BN;
-  limitOrderFee: BN;
-  protocolFee: BN;
-  hostFee: BN;
-  partnerFee: BN;
+  transferFeeExcludedOutAmount: bigint;
+  mmFee: bigint;
+  limitOrderFee: bigint;
+  protocolFee: bigint;
+  hostFee: bigint;
+  partnerFee: bigint;
   /** Whether the fees are taken in token X, as `EvtSwap.feesOnTokenX`. */
   feesOnTokenX: boolean;
-  nextSqrtPrice: BN;
+  nextSqrtPrice: bigint;
   nextTickId: number;
-  nextLiquidity: BN;
+  nextLiquidity: bigint;
   /** Indexes of the tick arrays the traversal touched, in traversal order. */
   consumedTickArrayIndexes: number[];
 };
 
 export type QuoteExactInResult = QuoteOutcome & {
   /** Input the pool takes, after `transferFeeIn`. */
-  consumedInAmount: BN;
+  consumedInAmount: bigint;
   /** Input mint transfer fee on `inputAmount`, as `EvtSwap.transferFeeIn`. */
-  transferFeeIn: BN;
+  transferFeeIn: bigint;
   /**
    * Input the pool could not consume: liquidity ran out inside the provided
    * tick arrays. The on-chain swap fails with `NotConsumingFullAmountIn`
    * when this is non-zero.
    */
-  amountLeft: BN;
+  amountLeft: bigint;
 };
 
 export type QuotePartialFillResult = QuoteOutcome & {
@@ -158,30 +161,30 @@ export type QuotePartialFillResult = QuoteOutcome & {
    * Zero when the swap only moves the price, or does nothing; the program
    * emits no `EvtSwap` then.
    */
-  amountIn: BN;
+  amountIn: bigint;
   /** Input mint transfer fee on `amountIn`, as `EvtSwap.transferFeeIn`. */
-  transferFeeIn: BN;
+  transferFeeIn: bigint;
   /** Input left with the user, as `EvtSwap.amountLeft`. */
-  amountLeft: BN;
+  amountLeft: bigint;
 };
 
 type SwapFinalResult = {
-  userPayAmount: BN;
-  userReceiveAmount: BN;
-  amountLeft: BN;
-  mmFee: BN;
-  limitOrderFee: BN;
-  protocolFeeOnMmFee: BN;
-  protocolFeeOnLimitOrderFee: BN;
+  userPayAmount: bigint;
+  userReceiveAmount: bigint;
+  amountLeft: bigint;
+  mmFee: bigint;
+  limitOrderFee: bigint;
+  protocolFeeOnMmFee: bigint;
+  protocolFeeOnLimitOrderFee: bigint;
 };
 
 type SwapWithPoolResult = {
   finalResult: SwapFinalResult;
   feeSetting: FeeSetting;
-  transferFeeIn: BN;
-  sqrtPrice: BN;
+  transferFeeIn: bigint;
+  sqrtPrice: bigint;
   tickId: number;
-  liquidity: BN;
+  liquidity: bigint;
   consumedTickArrayIndexes: number[];
 };
 
@@ -210,7 +213,7 @@ function getFeeSetting(
     feesOnInput,
     feesOnTokenX,
     hasReferral,
-    hasPartner: !pool.poolPartner.partner.equals(PublicKey.default),
+    hasPartner: pool.poolPartner.partner !== DEFAULT_ADDRESS,
     mmProtocolFeeBps: isLaunchPool
       ? MM_LAUNCH_POOL_PROTOCOL_FEE_BPS
       : MM_PROTOCOL_FEE_BPS,
@@ -222,8 +225,8 @@ function getFeeSetting(
 function validatePoolCanSwap(
   pool: Pool,
   poolActivation: PoolActivationParameters | null | undefined,
-  swapper: PublicKey | null | undefined,
-  currentPoint: BN,
+  swapper: Address | null | undefined,
+  currentPoint: bigint,
 ): void {
   if (!isPoolStatusEnabled(pool.poolStatus, PoolStatus.Swap)) {
     throw PoolError.invalidActivationAccess();
@@ -236,8 +239,7 @@ function validatePoolCanSwap(
       "poolActivation is required with the ActivationAccess extension",
     );
   }
-  const isWhitelisted =
-    !!swapper && poolActivation.whitelistedSwap.equals(swapper);
+  const isWhitelisted = !!swapper && poolActivation.whitelistedSwap === swapper;
   if (isWhitelisted) {
     return;
   }
@@ -288,13 +290,13 @@ function applyStepToFinalResult(
 export function getProtocolFeeSharingResult(
   finalResult: SwapFinalResult,
   feeSetting: FeeSetting,
-): { protocolFee: BN; hostFee: BN; partnerFee: BN } {
+): { protocolFee: bigint; hostFee: bigint; partnerFee: bigint } {
   let protocolFee = safeAdd(
     finalResult.protocolFeeOnMmFee,
     finalResult.protocolFeeOnLimitOrderFee,
     U64_MAX,
   );
-  let hostFee = new BN(0);
+  let hostFee = 0n;
   if (feeSetting.hasReferral) {
     const totalLimitOrderFee = safeAdd(
       finalResult.limitOrderFee,
@@ -303,12 +305,12 @@ export function getProtocolFeeSharingResult(
     );
     const [virtualProtocolFeeOnLimitOrderFee] = calculateSharedAmounts(
       totalLimitOrderFee,
-      new BN(feeSetting.mmProtocolFeeBps),
-      new BN(MAX_BASIS_POINT),
+      BigInt(feeSetting.mmProtocolFeeBps),
+      BigInt(MAX_BASIS_POINT),
       Rounding.Down,
     );
 
-    const protocolFeeOnLimitOrderFee = BN.min(
+    const protocolFeeOnLimitOrderFee = minBigInt(
       virtualProtocolFeeOnLimitOrderFee,
       finalResult.protocolFeeOnLimitOrderFee,
     );
@@ -321,8 +323,8 @@ export function getProtocolFeeSharingResult(
 
     [hostFee] = calculateSharedAmounts(
       totalProtocolFee,
-      new BN(HOST_FEE_BPS),
-      new BN(MAX_BASIS_POINT),
+      BigInt(HOST_FEE_BPS),
+      BigInt(MAX_BASIS_POINT),
       Rounding.Down,
     );
     // Subtract host from the FULL protocol fee (mm + full LO cut), not from
@@ -330,12 +332,12 @@ export function getProtocolFeeSharingResult(
     protocolFee = safeSub(protocolFee, hostFee, U64_MAX);
   }
 
-  let partnerFee = new BN(0);
+  let partnerFee = 0n;
   if (feeSetting.hasPartner && feeSetting.partnerFeeBps > 0) {
     const [fee, remainingProtocolFee] = calculateSharedAmounts(
       protocolFee,
-      new BN(feeSetting.partnerFeeBps),
-      new BN(MAX_BASIS_POINT),
+      BigInt(feeSetting.partnerFeeBps),
+      BigInt(MAX_BASIS_POINT),
       Rounding.Down,
     );
     partnerFee = fee;
@@ -402,25 +404,25 @@ function isLiquidityBeforeTickIdLimitLoaded(
 function initializeTick(tickId: number): DecodedTick {
   return {
     sqrtPrice: getSqrtPriceFromTickId(tickId),
-    liquidityNet: new BN(0),
-    liquidityGross: new BN(0),
-    feeGrowthOutsideX: new BN(0),
-    feeGrowthOutsideY: new BN(0),
-    refCount: new BN(0),
+    liquidityNet: 0n,
+    liquidityGross: 0n,
+    feeGrowthOutsideX: 0n,
+    feeGrowthOutsideY: 0n,
+    refCount: 0n,
     tickId,
     limitOrderAskSide: 0,
-    openOrderAmount: new BN(0),
-    totalProcessingOrderAmount: new BN(0),
-    processedOrderRemainingAmount: new BN(0),
-    orderAge: new BN(0),
-    fulfilledOrderAmountX: new BN(0),
-    fulfilledOrderAmountY: new BN(0),
-    limitOrderFeeAskSide: new BN(0),
-    limitOrderFeeBidSide: new BN(0),
+    openOrderAmount: 0n,
+    totalProcessingOrderAmount: 0n,
+    processedOrderRemainingAmount: 0n,
+    orderAge: 0n,
+    fulfilledOrderAmountX: 0n,
+    fulfilledOrderAmountY: 0n,
+    limitOrderFeeAskSide: 0n,
+    limitOrderFeeBidSide: 0n,
   };
 }
 
-function getSwapCurrentPoint(params: QuoteExactInParams): BN {
+function getSwapCurrentPoint(params: QuoteExactInParams): bigint {
   const { pool, currentSlot, currentTimestamp } = params;
   return getCurrentPoint(pool.activationType, currentSlot, currentTimestamp);
 }
@@ -438,10 +440,10 @@ function validateSwap(params: QuoteExactInParams): void {
     outputMint,
   } = params;
 
-  if (inputAmount.lten(0)) {
+  if (inputAmount <= 0n) {
     throw PoolError.amountIsZero();
   }
-  if (bitmapExtension && !bitmapExtension.pool.equals(poolAddress)) {
+  if (bitmapExtension && bitmapExtension.pool !== poolAddress) {
     throw PoolError.invalidAccount();
   }
   const inputTokenFlag = swapForY ? pool.tokenXFlag : pool.tokenYFlag;
@@ -451,8 +453,8 @@ function validateSwap(params: QuoteExactInParams): void {
   if (
     (inputTokenFlag === TokenProgramFlags.TokenProgram2022 && !inputMint) ||
     (outputTokenFlag === TokenProgramFlags.TokenProgram2022 && !outputMint) ||
-    (inputMint && !inputMint.address.equals(inputMintAddress)) ||
-    (outputMint && !outputMint.address.equals(outputMintAddress))
+    (inputMint && inputMint.address !== inputMintAddress) ||
+    (outputMint && outputMint.address !== outputMintAddress)
   ) {
     throw PoolError.invalidParameters(
       "inputMint and outputMint must match the pool and be set for Token-2022 mints",
@@ -493,7 +495,7 @@ function swapWithPool(
 
   const { amount: transferFeeExcludedInputAmount, transferFee: transferFeeIn } =
     calculateTransferFeeExcludedAmount(inputMint, epoch, inputAmount);
-  if (transferFeeExcludedInputAmount.isZero()) {
+  if (transferFeeExcludedInputAmount === 0n) {
     throw PoolError.amountIsZero();
   }
 
@@ -516,7 +518,7 @@ function swapWithPool(
       continue;
     }
     // Unreached arrays are not checked against the pool.
-    if (!tickArray.pool.equals(poolAddress)) {
+    if (tickArray.pool !== poolAddress) {
       throw PoolError.invalidTickArray();
     }
     traversal.push({
@@ -537,24 +539,23 @@ function swapWithPool(
   }
 
   const finalResult: SwapFinalResult = {
-    userPayAmount: new BN(0),
-    userReceiveAmount: new BN(0),
+    userPayAmount: 0n,
+    userReceiveAmount: 0n,
     amountLeft: transferFeeExcludedInputAmount,
-    mmFee: new BN(0),
-    limitOrderFee: new BN(0),
-    protocolFeeOnMmFee: new BN(0),
-    protocolFeeOnLimitOrderFee: new BN(0),
+    mmFee: 0n,
+    limitOrderFee: 0n,
+    protocolFeeOnMmFee: 0n,
+    protocolFeeOnLimitOrderFee: 0n,
   };
 
-  let currentSqrtPrice = pool.sqrtPrice.clone();
+  let currentSqrtPrice = pool.sqrtPrice;
   let currentTickId = pool.tickCurrentId;
-  let currentLiquidity = tryCastU128(pool.liquidity.clone());
+  let currentLiquidity = tryCastU128(pool.liquidity);
 
   const variableFee: WorkingVariableFee = {
-    sqrtPriceReference: pool.variableFee.sqrtPriceReference.clone(),
-    lastSignificantSwapTimestamp:
-      pool.variableFee.lastSignificantSwapTimestamp.clone(),
-    lastReferenceTimestamp: pool.variableFee.lastReferenceTimestamp.clone(),
+    sqrtPriceReference: pool.variableFee.sqrtPriceReference,
+    lastSignificantSwapTimestamp: pool.variableFee.lastSignificantSwapTimestamp,
+    lastReferenceTimestamp: pool.variableFee.lastReferenceTimestamp,
     volatilityAccumulator: pool.variableFee.volatilityAccumulator,
     volatilityReference: pool.variableFee.volatilityReference,
   };
@@ -587,7 +588,7 @@ function swapWithPool(
   const cachedTickCurrentId = pool.tickCurrentId;
   const consumedTickArrayIndexes: number[] = [];
 
-  const swapWithTick = (tick: DecodedTick, feeNumerator: BN): boolean => {
+  const swapWithTick = (tick: DecodedTick, feeNumerator: bigint): boolean => {
     const step = getSwapResultExactIn(
       tick,
       feeNumerator,
@@ -601,10 +602,10 @@ function swapWithPool(
     applyStepToFinalResult(finalResult, step);
     applySwapResultToTick(tick, step);
 
-    if (!step.nextSqrtPrice.eq(tick.sqrtPrice)) {
+    if (step.nextSqrtPrice !== tick.sqrtPrice) {
       // Preserve tickCurrentId when no price movement occurs after a downward
       // cross; the sqrt price alone does not record which side was crossed.
-      if (!step.nextSqrtPrice.eq(currentSqrtPrice)) {
+      if (step.nextSqrtPrice !== currentSqrtPrice) {
         currentSqrtPrice = step.nextSqrtPrice;
         const nextTickId = tickIdFromSqrtPrice(step.nextSqrtPrice);
         currentTickId = swapForY
@@ -612,26 +613,27 @@ function swapWithPool(
           : Math.min(nextTickId, tick.tickId - 1);
       }
     } else if (
-      finalResult.amountLeft.isZero() &&
-      getPendingLimitOrderAmount(tick).gtn(0)
+      finalResult.amountLeft === 0n &&
+      getPendingLimitOrderAmount(tick) > 0n
     ) {
       // Stop on the boundary without crossing, so the next same-direction
       // swap still fills this tick's limit orders.
-      currentSqrtPrice = tick.sqrtPrice.clone();
+      currentSqrtPrice = tick.sqrtPrice;
       currentTickId = swapForY ? tick.tickId : tick.tickId - 1;
     } else {
-      currentSqrtPrice = tick.sqrtPrice.clone();
+      currentSqrtPrice = tick.sqrtPrice;
 
       const signedLiquidityNet = swapForY
-        ? tick.liquidityNet.neg()
+        ? -tick.liquidityNet
         : tick.liquidityNet;
       currentTickId = swapForY ? tick.tickId - 1 : tick.tickId;
-      currentLiquidity = signedLiquidityNet.isNeg()
-        ? safeSub(currentLiquidity, signedLiquidityNet.neg(), U128_MAX)
-        : safeAdd(currentLiquidity, signedLiquidityNet, U128_MAX);
+      currentLiquidity =
+        signedLiquidityNet < 0n
+          ? safeSub(currentLiquidity, -signedLiquidityNet, U128_MAX)
+          : safeAdd(currentLiquidity, signedLiquidityNet, U128_MAX);
     }
 
-    return finalResult.amountLeft.isZero();
+    return finalResult.amountLeft === 0n;
   };
 
   outer: for (const { tickIndex, ticks } of traversal) {
@@ -658,7 +660,7 @@ function swapWithPool(
   // price the rest of the way to tickIdLimit.
   if (
     tickIdLimit !== null &&
-    !finalResult.amountLeft.isZero() &&
+    finalResult.amountLeft !== 0n &&
     isNextTickId(swapForY, tickIdLimit, currentTickId) &&
     isLiquidityBeforeTickIdLimitLoaded(
       pool,
@@ -674,8 +676,8 @@ function swapWithPool(
     // this step fills nothing and is free. A fee on the input that rounds up to
     // the whole remainder would otherwise be charged instead of refunded.
     const isFreeMove =
-      currentLiquidity.isZero() || currentSqrtPrice.eq(limitTick.sqrtPrice);
-    swapWithTick(limitTick, isFreeMove ? new BN(0) : tradingFeeNumerator);
+      currentLiquidity === 0n || currentSqrtPrice === limitTick.sqrtPrice;
+    swapWithTick(limitTick, isFreeMove ? 0n : tradingFeeNumerator);
   }
 
   return {
@@ -755,35 +757,35 @@ export function quotePartialFill(
     !isNextTickId(swapForY, tickIdLimit, pool.tickCurrentId)
   ) {
     return {
-      amountIn: new BN(0),
-      transferFeeIn: new BN(0),
-      amountLeft: inputAmount.clone(),
-      outAmount: new BN(0),
-      transferFeeOut: new BN(0),
-      transferFeeExcludedOutAmount: new BN(0),
-      mmFee: new BN(0),
-      limitOrderFee: new BN(0),
-      protocolFee: new BN(0),
-      hostFee: new BN(0),
-      partnerFee: new BN(0),
+      amountIn: 0n,
+      transferFeeIn: 0n,
+      amountLeft: inputAmount,
+      outAmount: 0n,
+      transferFeeOut: 0n,
+      transferFeeExcludedOutAmount: 0n,
+      mmFee: 0n,
+      limitOrderFee: 0n,
+      protocolFee: 0n,
+      hostFee: 0n,
+      partnerFee: 0n,
       feesOnTokenX: getFeeSetting(pool, swapForY, params.hasReferral)
         .feesOnTokenX,
-      nextSqrtPrice: pool.sqrtPrice.clone(),
+      nextSqrtPrice: pool.sqrtPrice,
       nextTickId: pool.tickCurrentId,
-      nextLiquidity: pool.liquidity.clone(),
+      nextLiquidity: pool.liquidity,
       consumedTickArrayIndexes: [],
     };
   }
 
   const swap = swapWithPool(params, tickIdLimit);
   const { userPayAmount } = swap.finalResult;
-  if (tickIdLimit === null && userPayAmount.isZero()) {
+  if (tickIdLimit === null && userPayAmount === 0n) {
     throw PoolError.nothingFilled();
   }
 
-  let amountIn = inputAmount.clone();
+  let amountIn = inputAmount;
   let transferFeeIn = swap.transferFeeIn;
-  if (!swap.finalResult.amountLeft.isZero()) {
+  if (swap.finalResult.amountLeft !== 0n) {
     ({ amount: amountIn, transferFee: transferFeeIn } =
       calculateTransferFeeIncludedAmount(
         params.inputMint,

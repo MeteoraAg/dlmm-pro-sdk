@@ -1,104 +1,110 @@
-import { Transaction, type AccountMeta, type PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
+import type {
+  AccountMeta,
+  Address,
+  Instruction,
+  TransactionSigner,
+} from "@solana/kit";
 import { CREATOR_REWARD_INDEX } from "../constants";
 import {
-  derivePoolAuthority,
-  derivePosition,
-  deriveRewardVault,
-  findNftAccount,
-  positionIndexesFromBitmap,
-  resolveInstructionHooks,
-} from "../helpers";
+  getClaimRewardInstruction,
+  getInitializeRewardInstruction,
+  getSetRewardEmissionInstruction,
+  getUpdateRewardAuthorityInstruction,
+  getWithdrawIneligibleRewardsInstruction,
+  type SetRewardEmissionParameters,
+  type TickRange,
+} from "../generated";
+import { positionIndexesFromBitmap } from "../helpers/liquidity";
+import { derivePosition, deriveRewardVault } from "../helpers/pda";
+import { withRemainingAccounts } from "../helpers/remaining_accounts";
+import { findNftAccount } from "../helpers/token";
+import { resolveInstructionHooks } from "../helpers/transfer_hook";
 import { assertU64, assertU128 } from "../helpers/validation";
-import type { SetRewardEmissionParameters, TickRange } from "../types";
+import type { NullableOptions } from "../types";
 import { DlmmProProgram } from "./program";
 
 export class RewardService extends DlmmProProgram {
   /** Reward slot `CREATOR_REWARD_INDEX`, signed by the pool creator. */
   async initializeReward(params: {
-    pool: PublicKey;
-    rewardMint: PublicKey;
-    rewardAuthority: PublicKey;
-    creator: PublicKey;
-    payer: PublicKey;
-    tokenBadge?: PublicKey | null;
-    tokenProgram?: PublicKey;
-  }): Promise<{ tx: Transaction; rewardVault: PublicKey }> {
-    const rewardVault = deriveRewardVault(
-      params.pool,
-      CREATOR_REWARD_INDEX,
-      this.programId,
-    );
-    const tokenProgram = await this.tokenProgramFor(
-      params.rewardMint,
-      params.tokenProgram,
-    );
+    pool: Address;
+    rewardMint: Address;
+    rewardAuthority: Address;
+    creator: TransactionSigner;
+    payer: TransactionSigner;
+    tokenBadge?: Address | null;
+    tokenProgram?: Address;
+  }): Promise<{ instructions: Instruction[]; rewardVault: Address }> {
+    const [rewardVault, tokenProgram, programAccounts] = await Promise.all([
+      deriveRewardVault(params.pool, CREATOR_REWARD_INDEX, this.programAddress),
+      this.tokenProgramFor(params.rewardMint, params.tokenProgram),
+      this.programAccounts(),
+    ]);
 
-    const tx = await this.program.methods
-      .initializeReward(CREATOR_REWARD_INDEX)
-      .accountsPartial({
+    const instruction = getInitializeRewardInstruction(
+      {
+        ...programAccounts,
         pool: params.pool,
         rewardVault,
         rewardMint: params.rewardMint,
-        tokenBadge: params.tokenBadge ?? null,
-        operator: null,
+        tokenBadge: params.tokenBadge ?? undefined,
         signer: params.creator,
         payer: params.payer,
         rewardAuthority: params.rewardAuthority,
         tokenProgram,
-      })
-      .transaction();
+        index: CREATOR_REWARD_INDEX,
+      },
+      { programAddress: this.programAddress },
+    );
 
-    tx.feePayer = params.payer;
-    return { tx, rewardVault };
+    return { instructions: [instruction], rewardVault };
   }
 
   /** Reward slot `CREATOR_REWARD_INDEX`, signed by the pool creator. */
   async updateRewardAuthority(params: {
-    pool: PublicKey;
-    creator: PublicKey;
-    newAuthority: PublicKey;
-  }): Promise<{ tx: Transaction }> {
-    const tx = await this.program.methods
-      .updateRewardAuthority(CREATOR_REWARD_INDEX)
-      .accountsPartial({
+    pool: Address;
+    creator: TransactionSigner;
+    newAuthority: Address;
+  }): Promise<{ instructions: Instruction[] }> {
+    const instruction = getUpdateRewardAuthorityInstruction(
+      {
+        ...(await this.programAccounts()),
         pool: params.pool,
         signer: params.creator,
         newAuthority: params.newAuthority,
-        operator: null,
-      })
-      .transaction();
+        index: CREATOR_REWARD_INDEX,
+      },
+      { programAddress: this.programAddress },
+    );
 
-    tx.feePayer = params.creator;
-    return { tx };
+    return { instructions: [instruction] };
   }
 
   async setRewardEmission(params: {
-    pool: PublicKey;
-    rewardMint: PublicKey;
+    pool: Address;
+    rewardMint: Address;
     /** Defaults to the funder's associated token account. */
-    funderTokenAccount?: PublicKey;
-    funder: PublicKey;
-    authority: PublicKey;
-    parameters: SetRewardEmissionParameters;
-    tokenProgram?: PublicKey;
+    funderTokenAccount?: Address;
+    funder: TransactionSigner;
+    authority: TransactionSigner;
+    parameters: NullableOptions<SetRewardEmissionParameters>;
+    tokenProgram?: Address;
     transferHookReward?: AccountMeta[];
-  }): Promise<{ tx: Transaction; rewardVault: PublicKey }> {
+  }): Promise<{ instructions: Instruction[]; rewardVault: Address }> {
     if (params.parameters.openTime !== null) {
       assertU64(params.parameters.openTime, "openTime");
     }
     assertU64(params.parameters.endTime, "endTime");
     assertU128(params.parameters.emissionPerSecond, "emissionPerSecond");
     assertU64(params.parameters.maxAmount, "maxAmount");
-    const rewardVault = deriveRewardVault(
-      params.pool,
-      params.parameters.index,
-      this.programId,
-    );
-    const tokenProgram = await this.tokenProgramFor(
-      params.rewardMint,
-      params.tokenProgram,
-    );
+    const [rewardVault, tokenProgram, programAccounts] = await Promise.all([
+      deriveRewardVault(
+        params.pool,
+        params.parameters.index,
+        this.programAddress,
+      ),
+      this.tokenProgramFor(params.rewardMint, params.tokenProgram),
+      this.programAccounts(),
+    ]);
     const tokens = [
       {
         mint: params.rewardMint,
@@ -107,8 +113,8 @@ export class RewardService extends DlmmProProgram {
         wrapAmount: params.parameters.maxAmount,
       },
     ];
-    const [funderTokenAccount] = this.resolveTokenAccounts(
-      params.funder,
+    const [funderTokenAccount] = await this.resolveTokenAccounts(
+      params.funder.address,
       tokens,
     );
     const [{ preInstructions, postInstructions }, hooks] = await Promise.all([
@@ -117,22 +123,22 @@ export class RewardService extends DlmmProProgram {
         owner: params.funder,
         tokens,
       }),
-      resolveInstructionHooks(this.connection, this.commitment, {
+      resolveInstructionHooks(this.rpc, {
         transferHookReward: {
           metas: params.transferHookReward,
           leg: {
             mint: params.rewardMint,
             source: funderTokenAccount,
             destination: rewardVault,
-            authority: params.funder,
+            authority: params.funder.address,
           },
         },
       }),
     ]);
 
-    const tx = await this.program.methods
-      .setRewardEmission(params.parameters, hooks.remainingAccountsInfo)
-      .accountsPartial({
+    const instruction = getSetRewardEmissionInstruction(
+      {
+        ...programAccounts,
         pool: params.pool,
         rewardVault,
         rewardMint: params.rewardMint,
@@ -140,53 +146,57 @@ export class RewardService extends DlmmProProgram {
         funder: params.funder,
         authority: params.authority,
         tokenProgram,
-      })
-      .remainingAccounts(hooks.remainingAccounts)
-      .preInstructions(preInstructions)
-      .postInstructions(postInstructions)
-      .transaction();
+        parameters: params.parameters,
+        remainingAccountsInfo: hooks.remainingAccountsInfo,
+      },
+      { programAddress: this.programAddress },
+    );
 
-    tx.feePayer = params.funder;
-    return { tx, rewardVault };
+    return {
+      instructions: [
+        ...preInstructions,
+        withRemainingAccounts(instruction, hooks.remainingAccounts),
+        ...postInstructions,
+      ],
+      rewardVault,
+    };
   }
 
   async claimReward(params: {
-    pool: PublicKey;
-    nftMint: PublicKey;
-    owner: PublicKey;
+    pool: Address;
+    nftMint: Address;
+    owner: Address;
     /**
      * Owner or an approved delegate. A delegate withdraws only to the owner's
      * associated token account.
      */
-    signer: PublicKey;
-    rewardMint: PublicKey;
+    signer: TransactionSigner;
+    rewardMint: Address;
     /** Defaults to the owner's associated token account, created when missing. */
-    userTokenAccount?: PublicKey;
+    userTokenAccount?: Address;
     rewardIndex: number;
     /** Minimum reward amount to receive after transfer fees; defaults to no minimum. */
-    minAmount?: BN;
+    minAmount?: bigint;
     /**
      * Position slots to refresh before claiming. `tickRanges` must cover every
      * selected slot that holds liquidity. Build the bitmap with `liquidityBitmap`.
      */
-    bitmap: BN;
+    bitmap: bigint;
     tickRanges: TickRange[];
-    tokenProgram?: PublicKey;
-    nftAccount?: PublicKey;
+    tokenProgram?: Address;
+    nftAccount?: Address;
     transferHookReward?: AccountMeta[];
-  }): Promise<{ tx: Transaction }> {
+  }): Promise<{ instructions: Instruction[] }> {
     positionIndexesFromBitmap(params.bitmap);
-    const minAmount = params.minAmount ?? new BN(0);
+    const minAmount = params.minAmount ?? 0n;
     assertU64(minAmount, "minAmount");
-    const rewardVault = deriveRewardVault(
-      params.pool,
-      params.rewardIndex,
-      this.programId,
-    );
-    const [{ tickSpacing }, tokenProgram] = await Promise.all([
-      this.state.fetchPool(params.pool),
-      this.tokenProgramFor(params.rewardMint, params.tokenProgram),
-    ]);
+    const [rewardVault, { tickSpacing }, tokenProgram, programAccounts] =
+      await Promise.all([
+        deriveRewardVault(params.pool, params.rewardIndex, this.programAddress),
+        this.state.fetchPool(params.pool),
+        this.tokenProgramFor(params.rewardMint, params.tokenProgram),
+        this.programAccounts(),
+      ]);
     const tokens = [
       {
         mint: params.rewardMint,
@@ -194,28 +204,34 @@ export class RewardService extends DlmmProProgram {
         account: params.userTokenAccount,
       },
     ];
-    const [userTokenAccount] = this.resolveTokenAccounts(params.owner, tokens);
-    const [{ preInstructions, postInstructions }, hooks] = await Promise.all([
-      this.prepareTokenAccounts({
-        payer: params.signer,
-        owner: params.owner,
-        ownerSigns: params.signer.equals(params.owner),
-        tokens,
-      }),
-      resolveInstructionHooks(this.connection, this.commitment, {
-        transferHookReward: {
-          metas: params.transferHookReward,
-          leg: {
-            mint: params.rewardMint,
-            source: rewardVault,
-            destination: userTokenAccount,
-            authority: derivePoolAuthority(this.programId),
+    const [userTokenAccount] = await this.resolveTokenAccounts(
+      params.owner,
+      tokens,
+    );
+    const [{ preInstructions, postInstructions }, hooks, nftAccount, position] =
+      await Promise.all([
+        this.prepareTokenAccounts({
+          payer: params.signer,
+          owner:
+            params.owner === params.signer.address
+              ? params.signer
+              : params.owner,
+          tokens,
+        }),
+        resolveInstructionHooks(this.rpc, {
+          transferHookReward: {
+            metas: params.transferHookReward,
+            leg: {
+              mint: params.rewardMint,
+              source: rewardVault,
+              destination: userTokenAccount,
+              authority: programAccounts.poolAuthority,
+            },
           },
-        },
-      }),
-    ]);
-    const nftAccount =
-      params.nftAccount ?? findNftAccount(params.nftMint, params.owner);
+        }),
+        params.nftAccount ?? findNftAccount(params.nftMint, params.owner),
+        derivePosition(params.nftMint, this.programAddress),
+      ]);
 
     const refresh = await this.refreshFeesAndRewardsIx({
       pool: params.pool,
@@ -226,57 +242,56 @@ export class RewardService extends DlmmProProgram {
       tickRanges: params.tickRanges,
       tickSpacing,
     });
-    const claim = await this.program.methods
-      .claimReward(params.rewardIndex, minAmount, hooks.remainingAccountsInfo)
-      .accountsPartial({
+    const claim = getClaimRewardInstruction(
+      {
+        ...programAccounts,
         pool: params.pool,
-        position: derivePosition(params.nftMint, this.programId),
+        position,
         nftAccount,
         signer: params.signer,
         rewardVault,
         rewardMint: params.rewardMint,
         userTokenAccount,
         tokenProgram,
-      })
-      .remainingAccounts(hooks.remainingAccounts)
-      .instruction();
-
-    const tx = new Transaction().add(
-      ...preInstructions,
-      refresh,
-      claim,
-      ...postInstructions,
+        rewardIndex: params.rewardIndex,
+        minAmount,
+        remainingAccountInfo: hooks.remainingAccountsInfo,
+      },
+      { programAddress: this.programAddress },
     );
-    tx.feePayer = params.signer;
-    return { tx };
+
+    return {
+      instructions: [
+        ...preInstructions,
+        refresh,
+        withRemainingAccounts(claim, hooks.remainingAccounts),
+        ...postInstructions,
+      ],
+    };
   }
 
   async withdrawIneligibleRewards(params: {
-    pool: PublicKey;
-    rewardMint: PublicKey;
+    pool: Address;
+    rewardMint: Address;
     /**
      * Chosen by the reward authority; need not be the wallet that funded the
      * reward. Defaults to the authority's associated token account, created
      * when missing.
      */
-    receiverTokenAccount?: PublicKey;
-    authority: PublicKey;
+    receiverTokenAccount?: Address;
+    authority: TransactionSigner;
     rewardIndex: number;
-    minAmount?: BN;
-    tokenProgram?: PublicKey;
+    minAmount?: bigint;
+    tokenProgram?: Address;
     transferHookReward?: AccountMeta[];
-  }): Promise<{ tx: Transaction }> {
-    const minAmount = params.minAmount ?? new BN(0);
+  }): Promise<{ instructions: Instruction[] }> {
+    const minAmount = params.minAmount ?? 0n;
     assertU64(minAmount, "minAmount");
-    const rewardVault = deriveRewardVault(
-      params.pool,
-      params.rewardIndex,
-      this.programId,
-    );
-    const tokenProgram = await this.tokenProgramFor(
-      params.rewardMint,
-      params.tokenProgram,
-    );
+    const [rewardVault, tokenProgram, programAccounts] = await Promise.all([
+      deriveRewardVault(params.pool, params.rewardIndex, this.programAddress),
+      this.tokenProgramFor(params.rewardMint, params.tokenProgram),
+      this.programAccounts(),
+    ]);
     const tokens = [
       {
         mint: params.rewardMint,
@@ -284,8 +299,8 @@ export class RewardService extends DlmmProProgram {
         account: params.receiverTokenAccount,
       },
     ];
-    const [receiverTokenAccount] = this.resolveTokenAccounts(
-      params.authority,
+    const [receiverTokenAccount] = await this.resolveTokenAccounts(
+      params.authority.address,
       tokens,
     );
     const [{ preInstructions, postInstructions }, hooks] = await Promise.all([
@@ -294,39 +309,41 @@ export class RewardService extends DlmmProProgram {
         owner: params.authority,
         tokens,
       }),
-      resolveInstructionHooks(this.connection, this.commitment, {
+      resolveInstructionHooks(this.rpc, {
         transferHookReward: {
           metas: params.transferHookReward,
           leg: {
             mint: params.rewardMint,
             source: rewardVault,
             destination: receiverTokenAccount,
-            authority: derivePoolAuthority(this.programId),
+            authority: programAccounts.poolAuthority,
           },
         },
       }),
     ]);
 
-    const tx = await this.program.methods
-      .withdrawIneligibleRewards(
-        params.rewardIndex,
-        minAmount,
-        hooks.remainingAccountsInfo,
-      )
-      .accountsPartial({
+    const instruction = getWithdrawIneligibleRewardsInstruction(
+      {
+        ...programAccounts,
         pool: params.pool,
         rewardVault,
         rewardMint: params.rewardMint,
         receiverTokenAccount,
         authority: params.authority,
         tokenProgram,
-      })
-      .remainingAccounts(hooks.remainingAccounts)
-      .preInstructions(preInstructions)
-      .postInstructions(postInstructions)
-      .transaction();
+        index: params.rewardIndex,
+        minAmount,
+        remainingAccountsInfo: hooks.remainingAccountsInfo,
+      },
+      { programAddress: this.programAddress },
+    );
 
-    tx.feePayer = params.authority;
-    return { tx };
+    return {
+      instructions: [
+        ...preInstructions,
+        withRemainingAccounts(instruction, hooks.remainingAccounts),
+        ...postInstructions,
+      ],
+    };
   }
 }

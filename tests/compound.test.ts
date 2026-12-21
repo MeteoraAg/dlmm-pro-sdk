@@ -1,11 +1,9 @@
-import { BN } from "@coral-xyz/anchor";
 import {
-  createApproveInstruction,
-  ExtensionType,
-  TOKEN_2022_PROGRAM_ID,
-} from "@solana/spl-token";
-import { Transaction } from "@solana/web3.js";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+  getApproveInstruction,
+  TOKEN_2022_PROGRAM_ADDRESS,
+  TOKEN_PROGRAM_ADDRESS,
+} from "@solana-program/token-2022";
+import { beforeAll, describe, expect, it } from "vitest";
 import {
   calculateTransferFeeExcludedAmount,
   deriveTickArray,
@@ -28,10 +26,9 @@ import { U64_MAX } from "../src/math";
 import {
   accrueFees,
   approveNftDelegate,
-  big,
   createAndFundWallet,
   createFundedMarket,
-  createSvmConnection,
+  createSvmRpc,
   createToken2022Mint,
   defaultStaticConfigArgs,
   getTokenAmount,
@@ -44,6 +41,7 @@ import {
   pushPrice,
   sendTransaction,
   sendTransactionExpectingError,
+  type AccountRequest,
   type Market,
 } from "./helpers";
 
@@ -56,17 +54,17 @@ const RANGE_LOW: TickRange = { tickLowerId: -192, tickUpperId: -64 };
 const RANGE_AT_PRICE: TickRange = { tickLowerId: 0, tickUpperId: 64 };
 // A funded RANGE_A position holds 5M of each token, so this swap moves the
 // price out of RANGE_A and into the range beyond it.
-const CLEAR_RANGE_A = new BN(7_000_000);
+const CLEAR_RANGE_A = 7_000_000n;
 
 describe("fee compounding", () => {
   const svm = initializeSVM();
-  const connection = createSvmConnection(svm);
-  const client = new DlmmProClient(connection);
+  const requests: AccountRequest[] = [];
+  const client = new DlmmProClient(createSvmRpc(svm, requests));
 
   let market: Market;
 
   beforeAll(async () => {
-    market = await createFundedMarket({ svm, client });
+    market = await createFundedMarket({ svm });
   });
 
   it("previews claimable fees that match the on-chain claim", async () => {
@@ -79,19 +77,20 @@ describe("fee compounding", () => {
     ]);
     await accrueFees(svm, client, market, pool);
 
-    const { tx: refresh } = await client.position.refreshFeesAndRewards({
-      pool,
-      nftMint: opened.nftMint,
-      owner: market.lpOwner.publicKey,
-      signer: market.lpOwner.publicKey,
-      bitmap: liquidityBitmap([1]),
-      tickRanges: [RANGE_B],
-    });
-    sendTransaction(svm, refresh, [market.lpOwner]);
+    const { instructions: refresh } =
+      await client.position.refreshFeesAndRewards({
+        pool,
+        nftMint: opened.nftMint,
+        owner: market.lpOwner.address,
+        signer: market.lpOwner,
+        bitmap: liquidityBitmap([1]),
+        tickRanges: [RANGE_B],
+      });
+    await sendTransaction(svm, refresh, market.lpOwner);
 
     // Push the price above RANGE_B so slot 1 stops earning and its upper tick
     // sits below the current tick when the growth inside is evaluated.
-    await pushPrice(svm, client, market, pool, "up", new BN(10_000_000));
+    await pushPrice(svm, client, market, pool, "up", 10_000_000n);
     expect(
       (await client.state.fetchPool(pool)).tickCurrentId,
     ).toBeGreaterThanOrEqual(RANGE_B.tickUpperId);
@@ -103,46 +102,38 @@ describe("fee compounding", () => {
       bitmap: liquidityBitmap([0]),
     });
     const stale = await client.state.decodePositions(opened.position);
-    expect(partial.slots[1].feeX.eq(stale[1].feePendingX)).toBe(true);
-    expect(partial.slots[1].feeY.eq(stale[1].feePendingY)).toBe(true);
-    expect(big(partial.slots[0].feeX)).toBeGreaterThan(0n);
-    expect(big(partial.slots[1].feeX)).toBeGreaterThan(0n);
+    expect(partial.slots[1].feeX).toBe(stale[1].feePendingX);
+    expect(partial.slots[1].feeY).toBe(stale[1].feePendingY);
+    expect(partial.slots[0].feeX).toBeGreaterThan(0n);
+    expect(partial.slots[1].feeX).toBeGreaterThan(0n);
 
     let xBefore = getTokenAmount(svm, market.lpTokenX);
     let yBefore = getTokenAmount(svm, market.lpTokenY);
-    const { tx: claimOne } = await client.position.claimFee({
+    const { instructions: claimOne } = await client.position.claimFee({
       ...lpAccounts(market, pool, opened.nftMint),
       bitmap: liquidityBitmap([0]),
       tickRanges: [RANGE_A],
     });
-    sendTransaction(svm, claimOne, [market.lpOwner]);
-    expect(getTokenAmount(svm, market.lpTokenX).sub(xBefore).toString()).toBe(
-      partial.feeX.toString(),
-    );
-    expect(getTokenAmount(svm, market.lpTokenY).sub(yBefore).toString()).toBe(
-      partial.feeY.toString(),
-    );
+    await sendTransaction(svm, claimOne, market.lpOwner);
+    expect(getTokenAmount(svm, market.lpTokenX) - xBefore).toBe(partial.feeX);
+    expect(getTokenAmount(svm, market.lpTokenY) - yBefore).toBe(partial.feeY);
 
     await accrueFees(svm, client, market, pool);
     const full = await client.position.getClaimableFees({
       pool,
       nftMint: opened.nftMint,
     });
-    expect(full.bitmap.eq(liquidityBitmap([0, 1]))).toBe(true);
+    expect(full.bitmap).toBe(liquidityBitmap([0, 1]));
     xBefore = getTokenAmount(svm, market.lpTokenX);
     yBefore = getTokenAmount(svm, market.lpTokenY);
-    const { tx: claimAll } = await client.position.claimFee({
+    const { instructions: claimAll } = await client.position.claimFee({
       ...lpAccounts(market, pool, opened.nftMint),
       bitmap: full.bitmap,
       tickRanges: [RANGE_A, RANGE_B],
     });
-    sendTransaction(svm, claimAll, [market.lpOwner]);
-    expect(getTokenAmount(svm, market.lpTokenX).sub(xBefore).toString()).toBe(
-      full.feeX.toString(),
-    );
-    expect(getTokenAmount(svm, market.lpTokenY).sub(yBefore).toString()).toBe(
-      full.feeY.toString(),
-    );
+    await sendTransaction(svm, claimAll, market.lpOwner);
+    expect(getTokenAmount(svm, market.lpTokenX) - xBefore).toBe(full.feeX);
+    expect(getTokenAmount(svm, market.lpTokenY) - yBefore).toBe(full.feeY);
   });
 
   it("reads the pool and the position array in one request", async () => {
@@ -161,17 +152,12 @@ describe("fee compounding", () => {
       const opened = await openFundedPosition(svm, client, market, pool, [
         RANGE_A,
       ]);
-      const multiple = vi.spyOn(connection, "getMultipleAccountsInfo");
-      const single = vi.spyOn(connection, "getAccountInfo");
+      requests.length = 0;
       const { pool: poolState, ...position } =
         await client.state.fetchPoolAndPositionArray(pool, opened.position);
-      const requests = {
-        multiple: multiple.mock.calls.length,
-        single: single.mock.calls.length,
-      };
-      multiple.mockRestore();
-      single.mockRestore();
-      expect(requests).toEqual({ multiple: 1, single: 0 });
+      expect(requests.map(({ method }) => method)).toEqual([
+        "getMultipleAccounts",
+      ]);
 
       expect(poolState).toEqual(await client.state.fetchPool(pool));
       expect(position).toEqual(
@@ -214,15 +200,16 @@ describe("fee compounding", () => {
     const xBefore = getTokenAmount(svm, market.lpTokenX);
     const yBefore = getTokenAmount(svm, market.lpTokenY);
 
-    const { tx, claimable, parameters } = await client.position.compoundFees({
-      ...lpAccounts(market, pool, opened.nftMint),
-      index: 0,
-    });
-    expect(tx.instructions).toHaveLength(3);
+    const { instructions, claimable, parameters } =
+      await client.position.compoundFees({
+        ...lpAccounts(market, pool, opened.nftMint),
+        index: 0,
+      });
+    expect(instructions).toHaveLength(3);
     expect(parameters.expectedLayoutVersion).toBe(claimable.layoutVersion);
-    expect(parameters.maxAmountX?.eq(claimable.feeX)).toBe(true);
-    expect(parameters.maxAmountY?.eq(claimable.feeY)).toBe(true);
-    sendTransaction(svm, tx, [market.lpOwner]);
+    expect(parameters.maxAmountX).toBe(claimable.feeX);
+    expect(parameters.maxAmountY).toBe(claimable.feeY);
+    await sendTransaction(svm, instructions, market.lpOwner);
 
     const liquidity = getLiquidityFromAmounts({
       maxTokenX: claimable.feeX,
@@ -242,22 +229,20 @@ describe("fee compounding", () => {
 
     const after = await client.state.decodePositions(opened.position);
     expect(
-      positionTotalLiquidity(after[0])
-        .sub(positionTotalLiquidity(before[0]))
-        .toString(),
-    ).toBe(liquidity.toString());
-    expect(
-      positionTotalLiquidity(after[1]).eq(positionTotalLiquidity(before[1])),
-    ).toBe(true);
-    for (const slot of after) {
-      expect(slot.feePendingX.toString()).toBe("0");
-      expect(slot.feePendingY.toString()).toBe("0");
-    }
-    expect(getTokenAmount(svm, market.lpTokenX).sub(xBefore).toString()).toBe(
-      claimable.feeX.sub(deposited.amountX).toString(),
+      positionTotalLiquidity(after[0]) - positionTotalLiquidity(before[0]),
+    ).toBe(liquidity);
+    expect(positionTotalLiquidity(after[1])).toBe(
+      positionTotalLiquidity(before[1]),
     );
-    expect(getTokenAmount(svm, market.lpTokenY).sub(yBefore).toString()).toBe(
-      claimable.feeY.sub(deposited.amountY).toString(),
+    for (const slot of after) {
+      expect(slot.feePendingX).toBe(0n);
+      expect(slot.feePendingY).toBe(0n);
+    }
+    expect(getTokenAmount(svm, market.lpTokenX) - xBefore).toBe(
+      claimable.feeX - deposited.amountX,
+    );
+    expect(getTokenAmount(svm, market.lpTokenY) - yBefore).toBe(
+      claimable.feeY - deposited.amountY,
     );
   });
 
@@ -269,18 +254,17 @@ describe("fee compounding", () => {
     ]);
     await accrueFees(svm, client, market, pool);
 
-    const spy = vi.spyOn(connection, "getAccountInfo");
+    requests.length = 0;
     await client.position.compoundFees({
       ...lpAccounts(market, pool, opened.nftMint),
       index: 0,
     });
-    const reads = spy.mock.calls.map(([address]) => address.toString());
-    spy.mockRestore();
+    const reads = requests
+      .filter(({ method }) => method === "getAccountInfo")
+      .flatMap(({ addresses }) => addresses);
 
     for (const mint of [market.tokenXMint, market.tokenYMint]) {
-      expect(
-        reads.filter((address) => address === mint.toBase58()),
-      ).toHaveLength(1);
+      expect(reads.filter((address) => address === mint)).toHaveLength(1);
     }
   });
 
@@ -290,63 +274,70 @@ describe("fee compounding", () => {
       RANGE_A,
     ]);
     await accrueFees(svm, client, market, pool);
-    const delegate = createAndFundWallet(svm);
-    const { tx: permissionTx } =
+    const delegate = await createAndFundWallet(svm);
+    const { instructions: permissionInstructions } =
       await client.position.updatePositionDelegatePermission({
         nftMint: opened.nftMint,
-        owner: market.lpOwner.publicKey,
+        owner: market.lpOwner,
         permission: positionDelegatePermissionMask([
           PositionDelegatePermission.ClaimFee,
           PositionDelegatePermission.AddLiquidity,
         ]),
       });
-    sendTransaction(svm, permissionTx, [market.lpOwner]);
-    approveNftDelegate(svm, {
-      nftAccount: findNftAccount(opened.nftMint, market.lpOwner.publicKey),
+    await sendTransaction(svm, permissionInstructions, market.lpOwner);
+    await approveNftDelegate(svm, {
+      nftAccount: await findNftAccount(opened.nftMint, market.lpOwner.address),
       owner: market.lpOwner,
-      delegate: delegate.publicKey,
+      delegate: delegate.address,
     });
     const compound = {
       ...lpAccounts(market, pool, opened.nftMint),
-      signer: delegate.publicKey,
+      signer: delegate,
       index: 0,
     };
 
     // The claim pays the owner's accounts and the deposit spends them with the
     // delegate as transfer authority.
-    const { tx: unapproved } = await client.position.compoundFees(compound);
-    sendTransactionExpectingError(
+    const { instructions: unapproved } =
+      await client.position.compoundFees(compound);
+    await sendTransactionExpectingError(
       svm,
       unapproved,
-      [delegate],
+      delegate,
       "owner does not match",
     );
 
-    sendTransaction(
+    await sendTransaction(
       svm,
-      new Transaction().add(
-        createApproveInstruction(
-          market.lpTokenX,
-          delegate.publicKey,
-          market.lpOwner.publicKey,
-          BigInt(U64_MAX.toString()),
+      [
+        getApproveInstruction(
+          {
+            source: market.lpTokenX,
+            delegate: delegate.address,
+            owner: market.lpOwner,
+            amount: U64_MAX,
+          },
+          { programAddress: TOKEN_PROGRAM_ADDRESS },
         ),
-        createApproveInstruction(
-          market.lpTokenY,
-          delegate.publicKey,
-          market.lpOwner.publicKey,
-          BigInt(U64_MAX.toString()),
+        getApproveInstruction(
+          {
+            source: market.lpTokenY,
+            delegate: delegate.address,
+            owner: market.lpOwner,
+            amount: U64_MAX,
+          },
+          { programAddress: TOKEN_PROGRAM_ADDRESS },
         ),
-      ),
-      [market.lpOwner],
+      ],
+      market.lpOwner,
     );
     const before = await client.state.decodePositions(opened.position);
-    const { tx } = await client.position.compoundFees(compound);
-    sendTransaction(svm, tx, [delegate]);
+    const { instructions } = await client.position.compoundFees(compound);
+    await sendTransaction(svm, instructions, delegate);
     const after = await client.state.decodePositions(opened.position);
-    expect(
-      positionTotalLiquidity(after[0]).gt(positionTotalLiquidity(before[0])),
-    ).toBe(true);
+    expect(positionTotalLiquidity(after[0])).toBeGreaterThan(
+      positionTotalLiquidity(before[0]),
+    );
   });
 
   it("redeposits one side into a different slot above the price", async () => {
@@ -367,31 +358,32 @@ describe("fee compounding", () => {
     const xBefore = getTokenAmount(svm, market.lpTokenX);
     const yBefore = getTokenAmount(svm, market.lpTokenY);
 
-    const { tx, claimable, parameters } = await client.position.compoundFees({
-      ...lpAccounts(market, pool, opened.nftMint),
-      index: 1,
-      maxAmountY: null,
-      slippage: {
-        sqrtPriceSlippage: {
-          minSqrtPrice: poolState.sqrtPrice,
-          maxSqrtPrice: poolState.sqrtPrice,
+    const { instructions, claimable, parameters } =
+      await client.position.compoundFees({
+        ...lpAccounts(market, pool, opened.nftMint),
+        index: 1,
+        maxAmountY: null,
+        slippage: {
+          sqrtPriceSlippage: {
+            minSqrtPrice: poolState.sqrtPrice,
+            maxSqrtPrice: poolState.sqrtPrice,
+          },
+          minLiquidity: 1n,
         },
-        minLiquidity: new BN(1),
-      },
-    });
+      });
     expect(parameters.maxAmountY).toBeNull();
-    expect(big(claimable.feeY)).toBeGreaterThan(0n);
+    expect(claimable.feeY).toBeGreaterThan(0n);
     // Slot 1 holds no liquidity yet, so the refresh leg reads none of its ticks.
     expect(claimable.tickRanges).toEqual([RANGE_A]);
-    const refreshAccounts = tx.instructions[0].keys.map((key) =>
-      key.pubkey.toBase58(),
+    const refreshAccounts = instructions[0].accounts?.map(
+      (account) => account.address,
     );
-    expect(refreshAccounts).not.toContain(deriveTickArray(pool, 1).toBase58());
-    sendTransaction(svm, tx, [market.lpOwner]);
+    expect(refreshAccounts).not.toContain(await deriveTickArray(pool, 1));
+    await sendTransaction(svm, instructions, market.lpOwner);
 
     const liquidity = getLiquidityFromAmounts({
       maxTokenX: claimable.feeX,
-      maxTokenY: new BN(0),
+      maxTokenY: 0n,
       tickLowerId: RANGE_ABOVE.tickLowerId,
       tickUpperId: RANGE_ABOVE.tickUpperId,
       tickCurrentId: poolState.tickCurrentId,
@@ -405,19 +397,15 @@ describe("fee compounding", () => {
       currentSqrtPrice: poolState.sqrtPrice,
     });
     const after = await client.state.decodePositions(opened.position);
-    expect(
-      positionTotalLiquidity(after[0]).eq(positionTotalLiquidity(before[0])),
-    ).toBe(true);
-    expect(positionTotalLiquidity(after[1]).toString()).toBe(
-      liquidity.toString(),
+    expect(positionTotalLiquidity(after[0])).toBe(
+      positionTotalLiquidity(before[0]),
     );
-    expect(deposited.amountY.toString()).toBe("0");
-    expect(getTokenAmount(svm, market.lpTokenX).sub(xBefore).toString()).toBe(
-      claimable.feeX.sub(deposited.amountX).toString(),
+    expect(positionTotalLiquidity(after[1])).toBe(liquidity);
+    expect(deposited.amountY).toBe(0n);
+    expect(getTokenAmount(svm, market.lpTokenX) - xBefore).toBe(
+      claimable.feeX - deposited.amountX,
     );
-    expect(getTokenAmount(svm, market.lpTokenY).sub(yBefore).toString()).toBe(
-      claimable.feeY.toString(),
-    );
+    expect(getTokenAmount(svm, market.lpTokenY) - yBefore).toBe(claimable.feeY);
   });
 
   it("rejects an empty claim and a slot outside the position", async () => {
@@ -460,15 +448,15 @@ describe("fee compounding", () => {
       pool,
       nftMint: opened.nftMint,
     });
-    const { tx } = await client.position.compoundFees({
+    const { instructions } = await client.position.compoundFees({
       ...lpAccounts(market, pool, opened.nftMint),
       index: 0,
       expectedLayoutVersion: preview.layoutVersion + 1,
     });
-    sendTransactionExpectingError(
+    await sendTransactionExpectingError(
       svm,
-      tx,
-      [market.lpOwner],
+      instructions,
+      market.lpOwner,
       "InvalidLayoutVersion",
     );
   });
@@ -487,13 +475,13 @@ describe("fee compounding", () => {
     const before = await client.state.decodePositions(opened.position);
     const xBefore = getTokenAmount(svm, market.lpTokenX);
     const yBefore = getTokenAmount(svm, market.lpTokenY);
-    const { tx, claimable } = await client.position.compoundFees({
+    const { instructions, claimable } = await client.position.compoundFees({
       ...lpAccounts(market, pool, opened.nftMint),
       index: 0,
     });
-    expect(big(claimable.feeX)).toBeGreaterThan(0n);
-    expect(big(claimable.feeY)).toBeGreaterThan(0n);
-    sendTransaction(svm, tx, [market.lpOwner]);
+    expect(claimable.feeX).toBeGreaterThan(0n);
+    expect(claimable.feeY).toBeGreaterThan(0n);
+    await sendTransaction(svm, instructions, market.lpOwner);
 
     const liquidity = getLiquidityFromAmounts({
       maxTokenX: claimable.feeX,
@@ -511,18 +499,14 @@ describe("fee compounding", () => {
       currentSqrtPrice: poolState.sqrtPrice,
     });
     const after = await client.state.decodePositions(opened.position);
-    expect(deposited.amountX.toString()).toBe("0");
-    expect(big(deposited.amountY)).toBeGreaterThan(0n);
+    expect(deposited.amountX).toBe(0n);
+    expect(deposited.amountY).toBeGreaterThan(0n);
     expect(
-      positionTotalLiquidity(after[0])
-        .sub(positionTotalLiquidity(before[0]))
-        .toString(),
-    ).toBe(liquidity.toString());
-    expect(getTokenAmount(svm, market.lpTokenX).sub(xBefore).toString()).toBe(
-      claimable.feeX.toString(),
-    );
-    expect(getTokenAmount(svm, market.lpTokenY).sub(yBefore).toString()).toBe(
-      claimable.feeY.sub(deposited.amountY).toString(),
+      positionTotalLiquidity(after[0]) - positionTotalLiquidity(before[0]),
+    ).toBe(liquidity);
+    expect(getTokenAmount(svm, market.lpTokenX) - xBefore).toBe(claimable.feeX);
+    expect(getTokenAmount(svm, market.lpTokenY) - yBefore).toBe(
+      claimable.feeY - deposited.amountY,
     );
   });
 
@@ -540,13 +524,13 @@ describe("fee compounding", () => {
     const before = await client.state.decodePositions(opened.position);
     const xBefore = getTokenAmount(svm, market.lpTokenX);
     const yBefore = getTokenAmount(svm, market.lpTokenY);
-    const { tx, claimable } = await client.position.compoundFees({
+    const { instructions, claimable } = await client.position.compoundFees({
       ...lpAccounts(market, pool, opened.nftMint),
       index: 0,
     });
-    expect(big(claimable.feeX)).toBeGreaterThan(0n);
-    expect(big(claimable.feeY)).toBeGreaterThan(0n);
-    sendTransaction(svm, tx, [market.lpOwner]);
+    expect(claimable.feeX).toBeGreaterThan(0n);
+    expect(claimable.feeY).toBeGreaterThan(0n);
+    await sendTransaction(svm, instructions, market.lpOwner);
 
     const liquidity = getLiquidityFromAmounts({
       maxTokenX: claimable.feeX,
@@ -564,21 +548,17 @@ describe("fee compounding", () => {
       currentSqrtPrice: poolState.sqrtPrice,
     });
     const after = await client.state.decodePositions(opened.position);
-    expect(deposited.amountY.toString()).toBe("0");
-    expect(big(deposited.amountX)).toBeGreaterThan(0n);
+    expect(deposited.amountY).toBe(0n);
+    expect(deposited.amountX).toBeGreaterThan(0n);
     expect(
-      positionTotalLiquidity(after[0])
-        .sub(positionTotalLiquidity(before[0]))
-        .toString(),
-    ).toBe(liquidity.toString());
-    expect(
-      positionTotalLiquidity(after[1]).eq(positionTotalLiquidity(before[1])),
-    ).toBe(true);
-    expect(getTokenAmount(svm, market.lpTokenY).sub(yBefore).toString()).toBe(
-      claimable.feeY.toString(),
+      positionTotalLiquidity(after[0]) - positionTotalLiquidity(before[0]),
+    ).toBe(liquidity);
+    expect(positionTotalLiquidity(after[1])).toBe(
+      positionTotalLiquidity(before[1]),
     );
-    expect(getTokenAmount(svm, market.lpTokenX).sub(xBefore).toString()).toBe(
-      claimable.feeX.sub(deposited.amountX).toString(),
+    expect(getTokenAmount(svm, market.lpTokenY) - yBefore).toBe(claimable.feeY);
+    expect(getTokenAmount(svm, market.lpTokenX) - xBefore).toBe(
+      claimable.feeX - deposited.amountX,
     );
   });
 
@@ -586,113 +566,117 @@ describe("fee compounding", () => {
     const pool = await initializeStaticPool(svm, client, market);
     const poolState = await client.state.fetchPool(pool);
     expect(poolState.tickCurrentId).toBe(RANGE_AT_PRICE.tickLowerId);
-    expect(poolState.sqrtPrice.toString()).toBe(
-      getSqrtPriceFromTickId(RANGE_AT_PRICE.tickLowerId).toString(),
+    expect(poolState.sqrtPrice).toBe(
+      getSqrtPriceFromTickId(RANGE_AT_PRICE.tickLowerId),
     );
     const opened = await openPosition(svm, client, {
       pool,
-      owner: market.lpOwner.publicKey,
+      owner: market.lpOwner.address,
       payer: market.payer,
       tickRanges: [RANGE_AT_PRICE],
     });
     const yBefore = getTokenAmount(svm, market.lpTokenY);
-    const maxAmountX = new BN(1_000);
+    const maxAmountX = 1_000n;
 
-    const { tx } = await client.position.compoundFees({
+    const { instructions } = await client.position.compoundFees({
       ...lpAccounts(market, pool, opened.nftMint),
       index: 0,
       maxAmountX,
       maxAmountY: null,
     });
-    sendTransaction(svm, tx, [market.lpOwner]);
+    await sendTransaction(svm, instructions, market.lpOwner);
 
     const liquidity = getLiquidityFromAmounts({
       maxTokenX: maxAmountX,
-      maxTokenY: new BN(0),
+      maxTokenY: 0n,
       tickLowerId: RANGE_AT_PRICE.tickLowerId,
       tickUpperId: RANGE_AT_PRICE.tickUpperId,
       tickCurrentId: poolState.tickCurrentId,
       currentSqrtPrice: poolState.sqrtPrice,
     });
     const [slot] = await client.state.decodePositions(opened.position);
-    expect(positionTotalLiquidity(slot).toString()).toBe(liquidity.toString());
-    expect(getTokenAmount(svm, market.lpTokenY).eq(yBefore)).toBe(true);
+    expect(positionTotalLiquidity(slot)).toBe(liquidity);
+    expect(getTokenAmount(svm, market.lpTokenY)).toBe(yBefore);
   });
 
   it("caps a transfer-fee redeposit at what the claim delivers", async () => {
-    const tokenXMint = createToken2022Mint(svm, market.payer, [
+    const tokenXMint = await createToken2022Mint(svm, market.payer, [
       {
-        type: ExtensionType.TransferFeeConfig,
+        type: "TransferFeeConfig",
         transferFeeBasisPoints: 100,
         maximumFee: 1_000_000_000n,
       },
     ]);
-    const [lpTokenX, swapperTokenX] = [market.lpOwner, market.swapper].map(
-      (owner) =>
-        mintSplTokenTo(
-          svm,
-          market.payer,
-          tokenXMint,
-          owner.publicKey,
-          TOKEN_2022_PROGRAM_ID,
-        ),
+    const lpTokenX = await mintSplTokenTo(
+      svm,
+      market.payer,
+      tokenXMint,
+      market.lpOwner.address,
+      TOKEN_2022_PROGRAM_ADDRESS,
+    );
+    const swapperTokenX = await mintSplTokenTo(
+      svm,
+      market.payer,
+      tokenXMint,
+      market.swapper.address,
+      TOKEN_2022_PROGRAM_ADDRESS,
     );
     const feeMarket = { ...market, tokenXMint, lpTokenX, swapperTokenX };
     const pool = await initializeStaticPool(svm, client, feeMarket);
     const opened = await openPosition(svm, client, {
       pool,
-      owner: market.lpOwner.publicKey,
+      owner: market.lpOwner.address,
       payer: market.payer,
       tickRanges: [RANGE_A, RANGE_ABOVE],
     });
     const accounts = lpAccounts(feeMarket, pool, opened.nftMint);
-    const { tx: depositTx } = await client.position.addLiquidityImbalance({
-      ...accounts,
-      tickRanges: [RANGE_A],
-      parameters: {
-        maxAmountX: new BN(5_000_000),
-        maxAmountY: new BN(5_000_000),
-        slippage: { sqrtPriceSlippage: null, minLiquidity: null },
-        expectedLayoutVersion: null,
-        index: 0,
-      },
-    });
-    sendTransaction(svm, depositTx, [market.lpOwner]);
-    await pushPrice(svm, client, feeMarket, pool, "down", new BN(2_000_000));
-    await pushPrice(svm, client, feeMarket, pool, "up", new BN(2_000_000));
+    const { instructions: depositInstructions } =
+      await client.position.addLiquidityImbalance({
+        ...accounts,
+        tickRanges: [RANGE_A],
+        parameters: {
+          maxAmountX: 5_000_000n,
+          maxAmountY: 5_000_000n,
+          slippage: { sqrtPriceSlippage: null, minLiquidity: null },
+          expectedLayoutVersion: null,
+          index: 0,
+        },
+      });
+    await sendTransaction(svm, depositInstructions, market.lpOwner);
+    await pushPrice(svm, client, feeMarket, pool, "down", 2_000_000n);
+    await pushPrice(svm, client, feeMarket, pool, "up", 2_000_000n);
 
     const poolState = await client.state.fetchPool(pool);
     const xBefore = getTokenAmount(svm, lpTokenX);
-    const { tx, claimable, parameters } = await client.position.compoundFees({
-      ...accounts,
-      index: 1,
-      maxAmountY: null,
-    });
-    const mintX = await readTransferFeeMint(client.connection, tokenXMint);
+    const { instructions, claimable, parameters } =
+      await client.position.compoundFees({
+        ...accounts,
+        index: 1,
+        maxAmountY: null,
+      });
+    const mintX = await readTransferFeeMint(client.rpc, tokenXMint);
     const epoch = BigInt(svm.getClock().epoch);
     const claimedX = calculateTransferFeeExcludedAmount(
       mintX,
       epoch,
       claimable.feeX,
     ).amount;
-    expect(big(claimedX)).toBeLessThan(big(claimable.feeX));
-    expect(parameters.maxAmountX?.toString()).toBe(claimedX.toString());
-    sendTransaction(svm, tx, [market.lpOwner]);
+    expect(claimedX).toBeLessThan(claimable.feeX);
+    expect(parameters.maxAmountX).toBe(claimedX);
+    await sendTransaction(svm, instructions, market.lpOwner);
 
     // The deposit leg pays the transfer fee again on its way into the pool.
     const liquidity = getLiquidityFromAmounts({
       maxTokenX: calculateTransferFeeExcludedAmount(mintX, epoch, claimedX)
         .amount,
-      maxTokenY: new BN(0),
+      maxTokenY: 0n,
       tickLowerId: RANGE_ABOVE.tickLowerId,
       tickUpperId: RANGE_ABOVE.tickUpperId,
       tickCurrentId: poolState.tickCurrentId,
       currentSqrtPrice: poolState.sqrtPrice,
     });
     const [, slot] = await client.state.decodePositions(opened.position);
-    expect(positionTotalLiquidity(slot).toString()).toBe(liquidity.toString());
-    expect(big(getTokenAmount(svm, lpTokenX))).toBeGreaterThanOrEqual(
-      big(xBefore),
-    );
+    expect(positionTotalLiquidity(slot)).toBe(liquidity);
+    expect(getTokenAmount(svm, lpTokenX)).toBeGreaterThanOrEqual(xBefore);
   });
 });

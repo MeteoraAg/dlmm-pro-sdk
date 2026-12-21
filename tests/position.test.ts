@@ -1,5 +1,8 @@
-import { BN } from "@coral-xyz/anchor";
-import { PublicKey } from "@solana/web3.js";
+import {
+  assertAccountExists,
+  generateKeyPairSigner,
+  type Address,
+} from "@solana/kit";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
   buildLiquidityShape,
@@ -20,11 +23,11 @@ import {
   getFeeGrowthInside,
   getPendingFees,
 } from "../src/helpers/position_fees";
+import { minBigInt } from "../src/math/safe_math";
 import {
   addLiquidity,
-  big,
   createFundedMarket,
-  createSvmConnection,
+  createSvmRpc,
   getBitmapSetIndicesFromPool,
   getExtensionBitmapSetIndicesFromState,
   getPositionTotalLiquidity,
@@ -49,55 +52,57 @@ const OUTER_RANGE = { tickLowerId: 65536, tickUpperId: 65664 };
 
 describe("position instructions", () => {
   const svm = initializeSVM();
-  const client = new DlmmProClient(createSvmConnection(svm));
+  const client = new DlmmProClient(createSvmRpc(svm));
   const tickSpacing = 1;
 
   let market: Market;
-  let pool: PublicKey;
+  let pool: Address;
 
   beforeAll(async () => {
-    market = await createFundedMarket({ svm, client });
+    market = await createFundedMarket({ svm });
     pool = await initializeStaticPool(svm, client, market);
   });
 
   it("expands and then removes an empty range", async () => {
     const opened = await openPosition(svm, client, {
       pool,
-      owner: market.lpOwner.publicKey,
+      owner: market.lpOwner.address,
       payer: market.payer,
       tickRanges: [RANGE_0],
     });
-    const sizeBefore = svm.getAccount(opened.position)!.data.length;
+    const accountBefore = svm.getAccount(opened.position);
+    assertAccountExists(accountBefore);
+    const sizeBefore = accountBefore.data.length;
 
     const expand = await client.position.expandPosition({
       pool,
-      signer: market.lpOwner.publicKey,
-      payer: market.payer.publicKey,
+      signer: market.lpOwner,
+      payer: market.payer,
       nftMint: opened.nftMint,
-      owner: market.lpOwner.publicKey,
+      owner: market.lpOwner.address,
       tickRanges: [RANGE_1],
     });
-    sendTransaction(svm, expand.tx, [market.payer, market.lpOwner]);
-    expect(svm.getAccount(opened.position)!.data.length).toBeGreaterThan(
-      sizeBefore,
-    );
+    await sendTransaction(svm, expand.instructions, market.payer);
+    const accountAfter = svm.getAccount(opened.position);
+    assertAccountExists(accountAfter);
+    expect(accountAfter.data.length).toBeGreaterThan(sizeBefore);
 
     const decoded = await client.state.decodePositions(opened.position);
     expect(decoded).toHaveLength(2);
 
     const remove = await client.position.removePosition({
       pool,
-      signer: market.lpOwner.publicKey,
+      signer: market.lpOwner,
       nftMint: opened.nftMint,
-      owner: market.lpOwner.publicKey,
-      rentReceiver: market.lpOwner.publicKey,
+      owner: market.lpOwner.address,
+      rentReceiver: market.lpOwner.address,
       tickRanges: [RANGE_1],
       parameters: {
         bitmap: liquidityBitmap([1]),
         expectedLayoutVersion: null,
       },
     });
-    sendTransaction(svm, remove.tx, [market.lpOwner]);
+    await sendTransaction(svm, remove.instructions, market.lpOwner);
     expect(await client.state.decodePositions(opened.position)).toHaveLength(1);
   });
 
@@ -115,7 +120,7 @@ describe("position instructions", () => {
     }));
     const opened = await openPosition(svm, client, {
       pool,
-      owner: market.lpOwner.publicKey,
+      owner: market.lpOwner.address,
       payer: market.payer,
       tickRanges,
     });
@@ -123,56 +128,56 @@ describe("position instructions", () => {
     const poolState = await client.state.fetchPool(pool);
     const parameters = encodeAddLiquidityByWeight({
       ranges: shape.ranges,
-      maxAmountX: new BN(100_000),
-      maxAmountY: new BN(100_000),
+      maxAmountX: 100_000n,
+      maxAmountY: 100_000n,
       multiplier: multiplierFromAmounts({
         ranges: shape.ranges,
         tickSpacing: poolState.tickSpacing,
         currentTickId: poolState.tickCurrentId,
         currentSqrtPrice: poolState.sqrtPrice,
-        amountX: new BN(100_000),
-        amountY: new BN(100_000),
+        amountX: 100_000n,
+        amountY: 100_000n,
         mintX: null,
         mintY: null,
         epoch: 0n,
       }),
     });
 
-    const { tx } = await client.position.addLiquidityByWeight({
+    const { instructions } = await client.position.addLiquidityByWeight({
       ...lpAccounts(market, pool, opened.nftMint),
       tickRanges,
       parameters,
     });
-    sendTransaction(svm, tx, [market.lpOwner]);
+    await sendTransaction(svm, instructions, market.lpOwner);
     expect(
-      (await getPositionTotalLiquidity(client, opened.nftMint)).gt(new BN(0)),
-    ).toBe(true);
+      await getPositionTotalLiquidity(client, opened.nftMint),
+    ).toBeGreaterThan(0n);
   });
 
   it("adds imbalanced liquidity spanning the current tick", async () => {
     const range = { tickLowerId: -100, tickUpperId: 100 };
     const opened = await openPosition(svm, client, {
       pool,
-      owner: market.lpOwner.publicKey,
+      owner: market.lpOwner.address,
       payer: market.payer,
       tickRanges: [range],
     });
 
-    const { tx } = await client.position.addLiquidityImbalance({
+    const { instructions } = await client.position.addLiquidityImbalance({
       ...lpAccounts(market, pool, opened.nftMint),
       tickRanges: [range],
       parameters: {
-        maxAmountX: new BN(100_000),
-        maxAmountY: new BN(40_000),
+        maxAmountX: 100_000n,
+        maxAmountY: 40_000n,
         slippage: { sqrtPriceSlippage: null, minLiquidity: null },
         index: 0,
         expectedLayoutVersion: null,
       },
     });
-    sendTransaction(svm, tx, [market.lpOwner]);
+    await sendTransaction(svm, instructions, market.lpOwner);
     expect(
-      (await getPositionTotalLiquidity(client, opened.nftMint)).gt(new BN(0)),
-    ).toBe(true);
+      await getPositionTotalLiquidity(client, opened.nftMint),
+    ).toBeGreaterThan(0n);
   });
 
   it("removes liquidity by bps", async () => {
@@ -181,22 +186,22 @@ describe("position instructions", () => {
     ]);
     const before = await getPositionTotalLiquidity(client, opened.nftMint);
 
-    const { tx } = await client.position.removeLiquidityByBps({
+    const { instructions } = await client.position.removeLiquidityByBps({
       ...lpAccounts(market, pool, opened.nftMint),
       tickRanges: [RANGE_0],
       parameters: {
-        minAmountX: new BN(0),
-        minAmountY: new BN(0),
+        minAmountX: 0n,
+        minAmountY: 0n,
         expectedLayoutVersion: null,
         bps: 5_000,
         bitmap: null,
       },
     });
-    sendTransaction(svm, tx, [market.lpOwner]);
+    await sendTransaction(svm, instructions, market.lpOwner);
 
     const after = await getPositionTotalLiquidity(client, opened.nftMint);
-    expect(big(after)).toBeLessThan(big(before));
-    expect(big(after)).toBeGreaterThan(0n);
+    expect(after).toBeLessThan(before);
+    expect(after).toBeGreaterThan(0n);
   });
 
   it("locks liquidity permanently and with vesting", async () => {
@@ -204,33 +209,35 @@ describe("position instructions", () => {
       RANGE_0,
     ]);
 
-    const { tx: vestTx } = await client.position.lockVestingPosition({
-      pool,
-      nftMint: opened.nftMint,
-      owner: market.lpOwner.publicKey,
-      parameters: {
-        cliffPoint: null,
-        cliffUnlockBps: 5_000,
-        bpsPerPeriod: 1_000,
-        periodFrequency: new BN(1),
-        numberOfPeriod: 5,
-        bps: 2_500,
-        expectedLayoutVersion: null,
-      },
-    });
-    sendTransaction(svm, vestTx, [market.lpOwner]);
+    const { instructions: vestInstructions } =
+      await client.position.lockVestingPosition({
+        pool,
+        nftMint: opened.nftMint,
+        owner: market.lpOwner,
+        parameters: {
+          cliffPoint: null,
+          cliffUnlockBps: 5_000,
+          bpsPerPeriod: 1_000,
+          periodFrequency: 1n,
+          numberOfPeriod: 5,
+          bps: 2_500,
+          expectedLayoutVersion: null,
+        },
+      });
+    await sendTransaction(svm, vestInstructions, market.lpOwner);
 
-    const { tx: lockTx } = await client.position.lockPermanentPosition({
-      pool,
-      nftMint: opened.nftMint,
-      owner: market.lpOwner.publicKey,
-      bps: 2_500,
-    });
-    sendTransaction(svm, lockTx, [market.lpOwner]);
+    const { instructions: lockInstructions } =
+      await client.position.lockPermanentPosition({
+        pool,
+        nftMint: opened.nftMint,
+        owner: market.lpOwner,
+        bps: 2_500,
+      });
+    await sendTransaction(svm, lockInstructions, market.lpOwner);
 
     const [position] = await client.state.decodePositions(opened.position);
-    expect(big(position.vestingLiquidity)).toBeGreaterThan(0n);
-    expect(big(position.permanentLockedLiquidity)).toBeGreaterThan(0n);
+    expect(position.vestingLiquidity).toBeGreaterThan(0n);
+    expect(position.permanentLockedLiquidity).toBeGreaterThan(0n);
   });
 
   it("refreshes a slot's pending fees and fee checkpoints after swaps", async () => {
@@ -245,13 +252,13 @@ describe("position instructions", () => {
       tickRanges,
     );
 
-    await pushPrice(svm, client, market, swapPool, "down", new BN(20_000));
-    await pushPrice(svm, client, market, swapPool, "up", new BN(20_000));
+    await pushPrice(svm, client, market, swapPool, "down", 20_000n);
+    await pushPrice(svm, client, market, swapPool, "up", 20_000n);
 
     const poolState = await client.state.fetchPool(swapPool);
     const ticks = (
       await client.state.fetchTickArraysWithTicks(
-        tickArraysForTickIds(
+        await tickArraysForTickIds(
           swapPool,
           [range.tickLowerId, range.tickUpperId],
           tickSpacing,
@@ -272,41 +279,41 @@ describe("position instructions", () => {
     });
     const [stale] = await client.state.decodePositions(opened.position);
     const pending = getPendingFees(stale, inside);
-    expect(big(pending.feeX)).toBeGreaterThan(big(stale.feePendingX));
-    expect(big(pending.feeY)).toBeGreaterThan(big(stale.feePendingY));
+    expect(pending.feeX).toBeGreaterThan(stale.feePendingX);
+    expect(pending.feeY).toBeGreaterThan(stale.feePendingY);
 
-    const { tx } = await client.position.refreshFeesAndRewards({
+    const { instructions } = await client.position.refreshFeesAndRewards({
       pool: swapPool,
       nftMint: opened.nftMint,
-      owner: market.lpOwner.publicKey,
-      signer: market.lpOwner.publicKey,
+      owner: market.lpOwner.address,
+      signer: market.lpOwner,
       bitmap: liquidityBitmap([0]),
       tickRanges,
     });
-    sendTransaction(svm, tx, [market.lpOwner]);
+    await sendTransaction(svm, instructions, market.lpOwner);
 
     const decoded = await client.state.decodePositions(opened.position);
     expect(decoded).toHaveLength(1);
     expect({
       tickLowerId: decoded[0].tickLowerId,
       tickUpperId: decoded[0].tickUpperId,
-      feePendingX: decoded[0].feePendingX.toString(),
-      feePendingY: decoded[0].feePendingY.toString(),
-      feeGrowthCheckpointX: decoded[0].feeGrowthCheckpointX.toString(),
-      feeGrowthCheckpointY: decoded[0].feeGrowthCheckpointY.toString(),
+      feePendingX: decoded[0].feePendingX,
+      feePendingY: decoded[0].feePendingY,
+      feeGrowthCheckpointX: decoded[0].feeGrowthCheckpointX,
+      feeGrowthCheckpointY: decoded[0].feeGrowthCheckpointY,
     }).toEqual({
       ...range,
-      feePendingX: pending.feeX.toString(),
-      feePendingY: pending.feeY.toString(),
-      feeGrowthCheckpointX: inside.feeGrowthInsideX.toString(),
-      feeGrowthCheckpointY: inside.feeGrowthInsideY.toString(),
+      feePendingX: pending.feeX,
+      feePendingY: pending.feeY,
+      feeGrowthCheckpointX: inside.feeGrowthInsideX,
+      feeGrowthCheckpointY: inside.feeGrowthInsideY,
     });
   });
 
   it("updates position delegate permission", async () => {
     const opened = await openPosition(svm, client, {
       pool,
-      owner: market.lpOwner.publicKey,
+      owner: market.lpOwner.address,
       payer: market.payer,
       tickRanges: [RANGE_0],
     });
@@ -314,12 +321,13 @@ describe("position instructions", () => {
       PositionDelegatePermission.AddLiquidity,
       PositionDelegatePermission.ClaimFee,
     ]);
-    const { tx } = await client.position.updatePositionDelegatePermission({
-      nftMint: opened.nftMint,
-      owner: market.lpOwner.publicKey,
-      permission,
-    });
-    sendTransaction(svm, tx, [market.lpOwner]);
+    const { instructions } =
+      await client.position.updatePositionDelegatePermission({
+        nftMint: opened.nftMint,
+        owner: market.lpOwner,
+        permission,
+      });
+    await sendTransaction(svm, instructions, market.lpOwner);
 
     const header = await client.state.fetchPositionArray(opened.position);
     expect(header.delegatePermission).toBe(permission);
@@ -402,7 +410,7 @@ describe("position instructions", () => {
       }));
       const opened = await openPosition(svm, client, {
         pool,
-        owner: market.lpOwner.publicKey,
+        owner: market.lpOwner.address,
         payer: market.payer,
         tickRanges,
       });
@@ -413,51 +421,49 @@ describe("position instructions", () => {
         tickSpacing,
         currentTickId: poolState.tickCurrentId,
         currentSqrtPrice: poolState.sqrtPrice,
-        amountX: new BN(200_000),
-        amountY: new BN(200_000),
+        amountX: 200_000n,
+        amountY: 200_000n,
         mintX: null,
         mintY: null,
         epoch: 0n,
       });
-      const { tx: addTx } = await client.position.addLiquidityByWeight({
-        ...lpAccounts(market, pool, opened.nftMint),
-        tickRanges,
-        parameters: encodeAddLiquidityByWeight({
-          ranges: shape.ranges,
-          maxAmountX: new BN(200_000),
-          maxAmountY: new BN(200_000),
-          multiplier,
-        }),
-      });
-      sendTransaction(svm, addTx, [market.lpOwner]);
+      const { instructions: addInstructions } =
+        await client.position.addLiquidityByWeight({
+          ...lpAccounts(market, pool, opened.nftMint),
+          tickRanges,
+          parameters: encodeAddLiquidityByWeight({
+            ranges: shape.ranges,
+            maxAmountX: 200_000n,
+            maxAmountY: 200_000n,
+            multiplier,
+          }),
+        });
+      await sendTransaction(svm, addInstructions, market.lpOwner);
 
       const funded = await client.state.decodePositions(opened.position);
       expect(funded).toHaveLength(shape.ranges.length);
       for (let index = 0; index < shape.ranges.length; index++) {
-        expect(
-          funded[index].unlockedLiquidity.eq(
-            multiplier.mul(new BN(shape.ranges[index].weight)),
-          ),
-        ).toBe(true);
+        expect(funded[index].unlockedLiquidity).toBe(
+          multiplier * BigInt(shape.ranges[index].weight),
+        );
         expect(funded[index].tickLowerId).toBe(shape.ranges[index].tickLowerId);
         expect(funded[index].tickUpperId).toBe(shape.ranges[index].tickUpperId);
       }
 
-      const { tx: removeTx } = await client.position.removeLiquidityByBps({
-        ...lpAccounts(market, pool, opened.nftMint),
-        tickRanges,
-        parameters: {
-          minAmountX: new BN(0),
-          minAmountY: new BN(0),
-          expectedLayoutVersion: null,
-          bps: 10_000,
-          bitmap: null,
-        },
-      });
-      sendTransaction(svm, removeTx, [market.lpOwner]);
-      expect(
-        (await getPositionTotalLiquidity(client, opened.nftMint)).isZero(),
-      ).toBe(true);
+      const { instructions: removeInstructions } =
+        await client.position.removeLiquidityByBps({
+          ...lpAccounts(market, pool, opened.nftMint),
+          tickRanges,
+          parameters: {
+            minAmountX: 0n,
+            minAmountY: 0n,
+            expectedLayoutVersion: null,
+            bps: 10_000,
+            bitmap: null,
+          },
+        });
+      await sendTransaction(svm, removeInstructions, market.lpOwner);
+      expect(await getPositionTotalLiquidity(client, opened.nftMint)).toBe(0n);
     },
   );
 
@@ -481,14 +487,14 @@ describe("position instructions", () => {
           tickSpacing,
           currentTickId: before.tickCurrentId,
           currentSqrtPrice: before.sqrtPrice,
-          amountX: new BN(200_000),
-          amountY: new BN(200_000),
+          amountX: 200_000n,
+          amountY: 200_000n,
           mintX: null,
           mintY: null,
           epoch: 0n,
         }),
       )
-      .reduce((low, next) => BN.min(low, next));
+      .reduce((low, next) => minBigInt(low, next));
     const activeColumn = shapes[0].columns.find(
       (column) =>
         column.tickId <= before.tickCurrentId &&
@@ -496,7 +502,12 @@ describe("position instructions", () => {
     );
     expect(activeColumn).toBeDefined();
 
-    const deposits: { liquidity: BN; x: BN; y: BN; ranges: number }[] = [];
+    const deposits: {
+      liquidity: bigint;
+      x: bigint;
+      y: bigint;
+      ranges: number;
+    }[] = [];
     for (const shape of shapes) {
       const tickRanges = shape.ranges.map((range) => ({
         tickLowerId: range.tickLowerId,
@@ -504,43 +515,43 @@ describe("position instructions", () => {
       }));
       const opened = await openPosition(svm, client, {
         pool,
-        owner: market.lpOwner.publicKey,
+        owner: market.lpOwner.address,
         payer: market.payer,
         tickRanges,
       });
       const poolBefore = await client.state.fetchPool(pool);
       const xBefore = getTokenAmount(svm, market.lpTokenX);
       const yBefore = getTokenAmount(svm, market.lpTokenY);
-      const { tx } = await client.position.addLiquidityByWeight({
+      const { instructions } = await client.position.addLiquidityByWeight({
         ...lpAccounts(market, pool, opened.nftMint),
         tickRanges,
         parameters: encodeAddLiquidityByWeight({
           ranges: shape.ranges,
-          maxAmountX: new BN(200_000),
-          maxAmountY: new BN(200_000),
+          maxAmountX: 200_000n,
+          maxAmountY: 200_000n,
           multiplier,
         }),
       });
-      sendTransaction(svm, tx, [market.lpOwner]);
+      await sendTransaction(svm, instructions, market.lpOwner);
       const poolAfter = await client.state.fetchPool(pool);
       deposits.push({
-        liquidity: poolAfter.liquidity.sub(poolBefore.liquidity),
-        x: xBefore.sub(getTokenAmount(svm, market.lpTokenX)),
-        y: yBefore.sub(getTokenAmount(svm, market.lpTokenY)),
+        liquidity: poolAfter.liquidity - poolBefore.liquidity,
+        x: xBefore - getTokenAmount(svm, market.lpTokenX),
+        y: yBefore - getTokenAmount(svm, market.lpTokenY),
         ranges: shape.ranges.length,
       });
     }
 
     const [vertical, horizontal] = deposits;
-    const expected = multiplier.muln(activeColumn!.weight);
-    expect(vertical.liquidity.eq(expected)).toBe(true);
-    expect(horizontal.liquidity.eq(expected)).toBe(true);
+    const expected = multiplier * BigInt(activeColumn!.weight);
+    expect(vertical.liquidity).toBe(expected);
+    expect(horizontal.liquidity).toBe(expected);
     expect(horizontal.ranges).toBeLessThan(vertical.ranges);
     const tolerance = vertical.ranges + horizontal.ranges;
-    expect(vertical.x.sub(horizontal.x).abs().toNumber()).toBeLessThanOrEqual(
+    expect(Math.abs(Number(vertical.x - horizontal.x))).toBeLessThanOrEqual(
       tolerance,
     );
-    expect(vertical.y.sub(horizontal.y).abs().toNumber()).toBeLessThanOrEqual(
+    expect(Math.abs(Number(vertical.y - horizontal.y))).toBeLessThanOrEqual(
       tolerance,
     );
   });
@@ -556,8 +567,8 @@ describe("position instructions", () => {
     );
 
     const before = await client.state.decodePositions(opened.position);
-    expect(big(before[0].unlockedLiquidity)).toBeGreaterThan(0n);
-    expect(big(before[1].unlockedLiquidity)).toBeGreaterThan(0n);
+    expect(before[0].unlockedLiquidity).toBeGreaterThan(0n);
+    expect(before[1].unlockedLiquidity).toBeGreaterThan(0n);
 
     await removeLiquidity(svm, client, {
       pool,
@@ -574,10 +585,8 @@ describe("position instructions", () => {
     });
 
     const after = await client.state.decodePositions(opened.position);
-    expect(after[0].unlockedLiquidity.eq(before[0].unlockedLiquidity)).toBe(
-      true,
-    );
-    expect(after[1].unlockedLiquidity.toString()).toBe("0");
+    expect(after[0].unlockedLiquidity).toBe(before[0].unlockedLiquidity);
+    expect(after[1].unlockedLiquidity).toBe(0n);
   });
 
   it("refreshes and removes non-contiguous position slots", async () => {
@@ -591,15 +600,16 @@ describe("position instructions", () => {
       { fundedIndexes: [0, 2] },
     );
 
-    const { tx: refreshTx } = await client.position.refreshFeesAndRewards({
-      pool,
-      nftMint: opened.nftMint,
-      owner: market.lpOwner.publicKey,
-      signer: market.lpOwner.publicKey,
-      bitmap: liquidityBitmap([0, 2]),
-      tickRanges: [RANGE_0, RANGE_2],
-    });
-    sendTransaction(svm, refreshTx, [market.lpOwner]);
+    const { instructions: refreshInstructions } =
+      await client.position.refreshFeesAndRewards({
+        pool,
+        nftMint: opened.nftMint,
+        owner: market.lpOwner.address,
+        signer: market.lpOwner,
+        bitmap: liquidityBitmap([0, 2]),
+        tickRanges: [RANGE_0, RANGE_2],
+      });
+    await sendTransaction(svm, refreshInstructions, market.lpOwner);
 
     const positions = await client.state.decodePositions(opened.position);
     await removeLiquidity(svm, client, {
@@ -620,19 +630,20 @@ describe("position instructions", () => {
     const positionArrayBefore = await client.state.fetchPositionArray(
       opened.position,
     );
-    const { tx: removeTx } = await client.position.removePosition({
-      pool,
-      nftMint: opened.nftMint,
-      owner: market.lpOwner.publicKey,
-      signer: market.lpOwner.publicKey,
-      rentReceiver: market.lpOwner.publicKey,
-      tickRanges: [RANGE_0, RANGE_2],
-      parameters: {
-        bitmap: liquidityBitmap([0, 2]),
-        expectedLayoutVersion: positionArrayBefore.layoutVersion,
-      },
-    });
-    sendTransaction(svm, removeTx, [market.lpOwner]);
+    const { instructions: removeInstructions } =
+      await client.position.removePosition({
+        pool,
+        nftMint: opened.nftMint,
+        owner: market.lpOwner.address,
+        signer: market.lpOwner,
+        rentReceiver: market.lpOwner.address,
+        tickRanges: [RANGE_0, RANGE_2],
+        parameters: {
+          bitmap: liquidityBitmap([0, 2]),
+          expectedLayoutVersion: positionArrayBefore.layoutVersion,
+        },
+      });
+    await sendTransaction(svm, removeInstructions, market.lpOwner);
 
     const remaining = await client.state.decodePositions(opened.position);
     expect(remaining).toHaveLength(1);
@@ -646,58 +657,56 @@ describe("position instructions", () => {
   it("deposits single-sided X above and Y below the current tick", async () => {
     const askRange = { tickLowerId: 100, tickUpperId: 200 };
     const bidRange = { tickLowerId: -200, tickUpperId: -100 };
-    const reserveX = deriveReserve(market.tokenXMint, pool);
-    const reserveY = deriveReserve(market.tokenYMint, pool);
+    const reserveX = await deriveReserve(market.tokenXMint, pool);
+    const reserveY = await deriveReserve(market.tokenYMint, pool);
 
     const ask = await openPosition(svm, client, {
       pool,
-      owner: market.lpOwner.publicKey,
+      owner: market.lpOwner.address,
       payer: market.payer,
       tickRanges: [askRange],
     });
     const xBefore = getTokenAmount(svm, reserveX);
     const yBeforeAsk = getTokenAmount(svm, reserveY);
-    const { tx: askTx } = await client.position.addLiquidityImbalance({
-      ...lpAccounts(market, pool, ask.nftMint),
-      tickRanges: [askRange],
-      parameters: {
-        maxAmountX: new BN(100_000),
-        maxAmountY: null,
-        slippage: { sqrtPriceSlippage: null, minLiquidity: null },
-        index: 0,
-        expectedLayoutVersion: null,
-      },
-    });
-    sendTransaction(svm, askTx, [market.lpOwner]);
-    expect(big(getTokenAmount(svm, reserveX))).toBeGreaterThan(big(xBefore));
-    expect(getTokenAmount(svm, reserveY).toString()).toBe(
-      yBeforeAsk.toString(),
-    );
+    const { instructions: askInstructions } =
+      await client.position.addLiquidityImbalance({
+        ...lpAccounts(market, pool, ask.nftMint),
+        tickRanges: [askRange],
+        parameters: {
+          maxAmountX: 100_000n,
+          maxAmountY: null,
+          slippage: { sqrtPriceSlippage: null, minLiquidity: null },
+          index: 0,
+          expectedLayoutVersion: null,
+        },
+      });
+    await sendTransaction(svm, askInstructions, market.lpOwner);
+    expect(getTokenAmount(svm, reserveX)).toBeGreaterThan(xBefore);
+    expect(getTokenAmount(svm, reserveY)).toBe(yBeforeAsk);
 
     const bid = await openPosition(svm, client, {
       pool,
-      owner: market.lpOwner.publicKey,
+      owner: market.lpOwner.address,
       payer: market.payer,
       tickRanges: [bidRange],
     });
     const xBeforeBid = getTokenAmount(svm, reserveX);
     const yBefore = getTokenAmount(svm, reserveY);
-    const { tx: bidTx } = await client.position.addLiquidityImbalance({
-      ...lpAccounts(market, pool, bid.nftMint),
-      tickRanges: [bidRange],
-      parameters: {
-        maxAmountX: null,
-        maxAmountY: new BN(100_000),
-        slippage: { sqrtPriceSlippage: null, minLiquidity: null },
-        index: 0,
-        expectedLayoutVersion: null,
-      },
-    });
-    sendTransaction(svm, bidTx, [market.lpOwner]);
-    expect(getTokenAmount(svm, reserveX).toString()).toBe(
-      xBeforeBid.toString(),
-    );
-    expect(big(getTokenAmount(svm, reserveY))).toBeGreaterThan(big(yBefore));
+    const { instructions: bidInstructions } =
+      await client.position.addLiquidityImbalance({
+        ...lpAccounts(market, pool, bid.nftMint),
+        tickRanges: [bidRange],
+        parameters: {
+          maxAmountX: null,
+          maxAmountY: 100_000n,
+          slippage: { sqrtPriceSlippage: null, minLiquidity: null },
+          index: 0,
+          expectedLayoutVersion: null,
+        },
+      });
+    await sendTransaction(svm, bidInstructions, market.lpOwner);
+    expect(getTokenAmount(svm, reserveX)).toBe(xBeforeBid);
+    expect(getTokenAmount(svm, reserveY)).toBeGreaterThan(yBefore);
   });
 
   it("deposits imbalanced liquidity into one range of a multi-range position", async () => {
@@ -708,27 +717,27 @@ describe("position instructions", () => {
     ];
     const opened = await openPosition(svm, client, {
       pool,
-      owner: market.lpOwner.publicKey,
+      owner: market.lpOwner.address,
       payer: market.payer,
       tickRanges,
     });
-    const { tx } = await client.position.addLiquidityImbalance({
+    const { instructions } = await client.position.addLiquidityImbalance({
       ...lpAccounts(market, pool, opened.nftMint),
       tickRanges,
       parameters: {
-        maxAmountX: new BN(80_000),
-        maxAmountY: new BN(80_000),
+        maxAmountX: 80_000n,
+        maxAmountY: 80_000n,
         slippage: { sqrtPriceSlippage: null, minLiquidity: null },
         index: 1,
         expectedLayoutVersion: null,
       },
     });
-    sendTransaction(svm, tx, [market.lpOwner]);
+    await sendTransaction(svm, instructions, market.lpOwner);
 
     const decoded = await client.state.decodePositions(opened.position);
-    expect(decoded[0].unlockedLiquidity.toString()).toBe("0");
-    expect(big(decoded[1].unlockedLiquidity)).toBeGreaterThan(0n);
-    expect(decoded[2].unlockedLiquidity.toString()).toBe("0");
+    expect(decoded[0].unlockedLiquidity).toBe(0n);
+    expect(decoded[1].unlockedLiquidity).toBeGreaterThan(0n);
+    expect(decoded[2].unlockedLiquidity).toBe(0n);
   });
 
   it("leaves out the bitmap extension of a pool that has none", async () => {
@@ -736,11 +745,11 @@ describe("position instructions", () => {
     const tickRanges = [RANGE_0, OUTER_RANGE];
     const opened = await openPosition(svm, client, {
       pool: bare,
-      owner: market.lpOwner.publicKey,
+      owner: market.lpOwner.address,
       payer: market.payer,
       tickRanges,
     });
-    const tx = await addLiquidity(svm, client, {
+    const instructions = await addLiquidity(svm, client, {
       pool: bare,
       nftMint: opened.nftMint,
       signer: market.lpOwner,
@@ -752,31 +761,31 @@ describe("position instructions", () => {
       deposits: [
         {
           positionIndex: 0,
-          maxTokenX: new BN(50_000),
-          maxTokenY: new BN(50_000),
+          maxTokenX: 50_000n,
+          maxTokenY: 50_000n,
         },
       ],
     });
 
     expect(
-      tx.instructions[0].keys.map((key) => key.pubkey.toBase58()),
-    ).not.toContain(deriveTickArrayBitmapExtension(bare).toBase58());
+      instructions[0].accounts?.map((account) => account.address),
+    ).not.toContain(await deriveTickArrayBitmapExtension(bare));
     const decoded = await client.state.decodePositions(opened.position);
-    expect(big(decoded[0].unlockedLiquidity)).toBeGreaterThan(0n);
-    expect(decoded[1].unlockedLiquidity.toString()).toBe("0");
+    expect(decoded[0].unlockedLiquidity).toBeGreaterThan(0n);
+    expect(decoded[1].unlockedLiquidity).toBe(0n);
   });
 
   it("adds and fully removes liquidity on an outer tick range through the bitmap extension", async () => {
     const outerPool = await initializeStaticPool(svm, client, market);
     const tickRanges = [OUTER_RANGE];
-    const { tx: extTx, tickArrayBitmapExtension } =
+    const { instructions: extInstructions, tickArrayBitmapExtension } =
       await client.pool.initializeTickBitmapExtension({
         pool: outerPool,
-        funder: market.payer.publicKey,
+        funder: market.payer,
       });
-    sendTransaction(svm, extTx, [market.payer]);
-    expect(tickArrayBitmapExtension.toBase58()).toBe(
-      deriveTickArrayBitmapExtension(outerPool).toBase58(),
+    await sendTransaction(svm, extInstructions, market.payer);
+    expect(tickArrayBitmapExtension).toBe(
+      await deriveTickArrayBitmapExtension(outerPool),
     );
 
     const opened = await openFundedPosition(
@@ -788,8 +797,8 @@ describe("position instructions", () => {
     );
 
     expect(
-      (await getPositionTotalLiquidity(client, opened.nftMint)).gt(new BN(0)),
-    ).toBe(true);
+      await getPositionTotalLiquidity(client, opened.nftMint),
+    ).toBeGreaterThan(0n);
     expect(
       getBitmapSetIndicesFromPool(await client.state.fetchPool(outerPool)),
     ).not.toContain(512);
@@ -801,22 +810,20 @@ describe("position instructions", () => {
       ),
     ).toEqual([512, 513]);
 
-    const { tx } = await client.position.removeLiquidityByBps({
+    const { instructions } = await client.position.removeLiquidityByBps({
       ...lpAccounts(market, outerPool, opened.nftMint),
       tickRanges,
       parameters: {
-        minAmountX: new BN(0),
-        minAmountY: new BN(0),
+        minAmountX: 0n,
+        minAmountY: 0n,
         expectedLayoutVersion: null,
         bps: 10_000,
         bitmap: null,
       },
     });
-    sendTransaction(svm, tx, [market.lpOwner]);
+    await sendTransaction(svm, instructions, market.lpOwner);
 
-    expect(
-      (await getPositionTotalLiquidity(client, opened.nftMint)).isZero(),
-    ).toBe(true);
+    expect(await getPositionTotalLiquidity(client, opened.nftMint)).toBe(0n);
     expect(
       getExtensionBitmapSetIndicesFromState(
         await client.state.fetchTickArrayBitmapExtension(
@@ -829,8 +836,8 @@ describe("position instructions", () => {
   it("rejects a permanent lock bps outside 1..=10000", async () => {
     const base = {
       pool,
-      nftMint: PublicKey.unique(),
-      owner: market.lpOwner.publicKey,
+      nftMint: (await generateKeyPairSigner()).address,
+      owner: market.lpOwner,
     };
     await expect(
       client.position.lockPermanentPosition({ ...base, bps: 0 }),
@@ -843,14 +850,14 @@ describe("position instructions", () => {
   it("rejects a vesting schedule that does not release exactly 10000 bps", async () => {
     const base = {
       pool,
-      nftMint: PublicKey.unique(),
-      owner: market.lpOwner.publicKey,
+      nftMint: (await generateKeyPairSigner()).address,
+      owner: market.lpOwner,
     };
     const schedule = {
       cliffPoint: null,
       cliffUnlockBps: 0,
       bpsPerPeriod: 1_000,
-      periodFrequency: new BN(1),
+      periodFrequency: 1n,
       numberOfPeriod: 10,
       bps: 10_000,
       expectedLayoutVersion: null,
@@ -865,8 +872,8 @@ describe("position instructions", () => {
 
   it("rejects a delegate permission outside the bitmask range", async () => {
     const base = {
-      nftMint: PublicKey.unique(),
-      owner: market.lpOwner.publicKey,
+      nftMint: (await generateKeyPairSigner()).address,
+      owner: market.lpOwner,
     };
     await expect(
       client.position.updatePositionDelegatePermission({
@@ -885,7 +892,7 @@ describe("position instructions", () => {
   it("rejects invalid ranges", async () => {
     const base = {
       pool,
-      owner: market.lpOwner.publicKey,
+      owner: market.lpOwner.address,
       payer: market.payer,
     };
     await expect(

@@ -1,130 +1,158 @@
-import BN from "bn.js";
 import { PoolError } from "../errors";
 import { ActivationMode, ActivationType, CollectFeeMode } from "../types";
 
-export const U16_MAX = new BN("65535");
-export const U32_MAX = new BN("4294967295");
-export const U64_MAX = new BN("18446744073709551615");
-export const U128_MAX = new BN("340282366920938463463374607431768211455");
-export const U192_MAX = new BN(1).shln(192).subn(1);
-export const U256_MAX = new BN(1).shln(256).subn(1);
-export const U320_MAX = new BN(1).shln(320).subn(1);
-
-export const U64_MAX_BIGINT = (1n << 64n) - 1n;
-export const U128_MAX_BIGINT = (1n << 128n) - 1n;
+export const U16_MAX = 65535n;
+export const U32_MAX = 4294967295n;
+export const U64_MAX = (1n << 64n) - 1n;
+export const U128_MAX = (1n << 128n) - 1n;
+export const U192_MAX = (1n << 192n) - 1n;
+export const U256_MAX = (1n << 256n) - 1n;
+export const U320_MAX = (1n << 320n) - 1n;
 
 export const I32_MIN = -2147483648;
 export const I32_MAX = 2147483647;
-export const I128_MAX = new BN(1).shln(127).subn(1);
+export const I128_MAX = (1n << 127n) - 1n;
 
-export function isUnsigned(value: BN, max: BN): boolean {
-  return !value.isNeg() && value.lte(max);
+export function minBigInt(lhs: bigint, rhs: bigint): bigint {
+  return lhs < rhs ? lhs : rhs;
 }
 
-function assertUnsigned(value: BN, max: BN): BN {
+export function maxBigInt(lhs: bigint, rhs: bigint): bigint {
+  return lhs > rhs ? lhs : rhs;
+}
+
+/** Bits needed for the magnitude of `value`; zero has none. */
+export function bitLength(value: bigint): number {
+  const magnitude = value < 0n ? -value : value;
+  return magnitude === 0n ? 0 : magnitude.toString(2).length;
+}
+
+/** Trailing zero bits of `value`; zero has none. */
+export function trailingZeroBits(value: bigint): number {
+  if (value === 0n) {
+    return 0;
+  }
+  const magnitude = value < 0n ? -value : value;
+  return bitLength(magnitude & -magnitude) - 1;
+}
+
+export function isUnsigned(value: bigint, max: bigint): boolean {
+  return value >= 0n && value <= max;
+}
+
+function assertUnsigned(value: bigint, max: bigint): bigint {
   if (!isUnsigned(value, max)) {
     throw PoolError.mathOverflow();
   }
   return value;
 }
 
-export function safeAdd(lhs: BN, rhs: BN, max: BN): BN {
-  return assertUnsigned(lhs.add(rhs), max);
+export function safeAdd(lhs: bigint, rhs: bigint, max: bigint): bigint {
+  return assertUnsigned(lhs + rhs, max);
 }
 
-export function safeSub(lhs: BN, rhs: BN, max: BN): BN {
-  return assertUnsigned(lhs.sub(rhs), max);
+export function safeSub(lhs: bigint, rhs: bigint, max: bigint): bigint {
+  return assertUnsigned(lhs - rhs, max);
 }
 
-export function safeMul(lhs: BN, rhs: BN, max: BN): BN {
-  return assertUnsigned(lhs.mul(rhs), max);
+export function safeMul(lhs: bigint, rhs: bigint, max: bigint): bigint {
+  return assertUnsigned(lhs * rhs, max);
 }
 
-export function safeDiv(lhs: BN, rhs: BN, max: BN): BN {
-  if (rhs.isZero()) {
+export function safeDiv(lhs: bigint, rhs: bigint, max: bigint): bigint {
+  if (rhs === 0n) {
     throw PoolError.mathOverflow();
   }
-  return assertUnsigned(lhs.div(rhs), max);
+  return assertUnsigned(lhs / rhs, max);
 }
 
 /** `a × b / c` through U192, cast back to u128. */
-export function mulDivU192(a: BN, b: BN, c: BN): BN {
+export function mulDivU192(a: bigint, b: bigint, c: bigint): bigint {
   return tryCastU128(safeDiv(safeMul(a, b, U192_MAX), c, U192_MAX));
 }
 
-export function safeShl(lhs: BN, offset: number, max: BN): BN {
-  const width = max.bitLength();
+export function safeShl(lhs: bigint, offset: number, max: bigint): bigint {
+  const width = bitLength(max);
   if (offset < 0 || offset >= width) {
     throw PoolError.mathOverflow();
   }
-  return lhs.shln(offset).and(max);
+  return (lhs << BigInt(offset)) & max;
 }
 
-export function wrappingSub(lhs: BN, rhs: BN, max: BN): BN {
-  return lhs.sub(rhs).umod(max.addn(1));
+export function wrappingSub(lhs: bigint, rhs: bigint, max: bigint): bigint {
+  const modulus = max + 1n;
+  return (((lhs - rhs) % modulus) + modulus) % modulus;
 }
 
-export function downScaleCeil(value: BN, shift: number): BN {
-  const quotient = value.shrn(shift);
+export function downScaleCeil(value: bigint, shift: number): bigint {
+  const quotient = value >> BigInt(shift);
   // Any set bit below shift means a non zero remainder.
-  if (value.zeroBits() < shift && !value.isZero()) {
-    return quotient.addn(1);
+  if (trailingZeroBits(value) < shift && value !== 0n) {
+    return quotient + 1n;
   }
   return quotient;
 }
 
-export function divCeil(lhs: BN, rhs: BN): BN {
-  if (rhs.isZero()) {
+export function divCeil(lhs: bigint, rhs: bigint): bigint {
+  if (rhs === 0n) {
     throw PoolError.mathOverflow();
   }
-  const { div, mod } = lhs.divmod(rhs);
-  if (!mod.isZero()) {
-    return div.addn(1);
+  const quotient = lhs / rhs;
+  if (lhs % rhs !== 0n) {
+    return quotient + 1n;
   }
-  return div;
+  return quotient;
 }
 
-export function checkedMul(lhs: BN, rhs: BN, max: BN): BN | null {
-  const product = lhs.mul(rhs);
+export function checkedMul(
+  lhs: bigint,
+  rhs: bigint,
+  max: bigint,
+): bigint | null {
+  const product = lhs * rhs;
   if (!isUnsigned(product, max)) {
     return null;
   }
   return product;
 }
 
-export function checkedDiv(lhs: BN, rhs: BN, max: BN): BN | null {
-  if (rhs.isZero()) {
+export function checkedDiv(
+  lhs: bigint,
+  rhs: bigint,
+  max: bigint,
+): bigint | null {
+  if (rhs === 0n) {
     return null;
   }
-  const result = lhs.div(rhs);
+  const result = lhs / rhs;
   if (!isUnsigned(result, max)) {
     return null;
   }
   return result;
 }
 
-export function tryCastU16(value: BN): number {
+export function tryCastU16(value: bigint): number {
   if (!isUnsigned(value, U16_MAX)) {
     throw PoolError.typeCastFailed();
   }
-  return value.toNumber();
+  return Number(value);
 }
 
-export function tryCastU32(value: BN): number {
+export function tryCastU32(value: bigint): number {
   if (!isUnsigned(value, U32_MAX)) {
     throw PoolError.typeCastFailed();
   }
-  return value.toNumber();
+  return Number(value);
 }
 
-export function tryCastU64(value: BN): BN {
+export function tryCastU64(value: bigint): bigint {
   if (!isUnsigned(value, U64_MAX)) {
     throw PoolError.typeCastFailed();
   }
   return value;
 }
 
-export function tryCastU128(value: BN): BN {
+export function tryCastU128(value: bigint): bigint {
   if (!isUnsigned(value, U128_MAX)) {
     throw PoolError.typeCastFailed();
   }
@@ -161,8 +189,4 @@ export function tryCastActivationMode(value: number): ActivationMode {
     default:
       throw PoolError.invalidActivationAccess();
   }
-}
-
-export function toBigInt(value: BN): bigint {
-  return BigInt(value.toString(10));
 }

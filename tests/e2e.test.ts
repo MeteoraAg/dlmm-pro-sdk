@@ -1,28 +1,23 @@
-import { BN } from "@coral-xyz/anchor";
-import {
-  getAssociatedTokenAddressSync,
-  TOKEN_2022_PROGRAM_ID,
-} from "@solana/spl-token";
-import { PublicKey } from "@solana/web3.js";
+import type { Address } from "@solana/kit";
 import { describe, expect, it } from "vitest";
 import {
-  ACCESS_REGISTRY_PROGRAM_ID,
+  ACCESS_REGISTRY_PROGRAM_ADDRESS,
   deriveOracle,
   derivePosition,
   deriveReserve,
-  DLMM_PRO_PROGRAM_ID,
+  DLMM_PRO_PROGRAM_ADDRESS,
   DlmmProClient,
+  findNftAccount,
   getAmountsFromLiquidity,
   getLiquidityFromAmounts,
 } from "../src";
 import {
   accountExists,
   addLiquidity,
-  big,
   claimFee,
   closePosition,
   createFundedMarket,
-  createSvmConnection,
+  createSvmRpc,
   DEFAULT_TICK_RANGES,
   getPositionTotalLiquidity,
   getTokenAmount,
@@ -36,32 +31,32 @@ import {
 
 describe("e2e", () => {
   const svm = initializeSVM();
-  const client = new DlmmProClient(createSvmConnection(svm));
+  const client = new DlmmProClient(createSvmRpc(svm));
   const tickRanges = DEFAULT_TICK_RANGES;
   const tickLowerId = tickRanges[0].tickLowerId;
   const tickUpperId = tickRanges[0].tickUpperId;
 
   let market: Market;
-  let pool: PublicKey;
-  let nftMint: PublicKey;
+  let pool: Address;
+  let nftMint: Address;
 
   it("creates a pool", async () => {
-    market = await createFundedMarket({ svm, client });
+    market = await createFundedMarket({ svm });
     pool = await initializeStaticPool(svm, client, market);
     expect(accountExists(svm, pool)).toBe(true);
-    expect(accountExists(svm, deriveOracle(pool))).toBe(true);
+    expect(accountExists(svm, await deriveOracle(pool))).toBe(true);
+    await expect(client.state.fetchPool(market.payer.address)).rejects.toThrow(
+      `not owned by ${DLMM_PRO_PROGRAM_ADDRESS}`,
+    );
     await expect(
-      client.state.fetchPool(market.payer.publicKey),
-    ).rejects.toThrow(`not owned by ${DLMM_PRO_PROGRAM_ID.toBase58()}`);
-    await expect(
-      client.state.fetchTokenBadge(market.payer.publicKey),
-    ).rejects.toThrow(`not owned by ${ACCESS_REGISTRY_PROGRAM_ID.toBase58()}`);
+      client.state.fetchTokenBadge(market.payer.address),
+    ).rejects.toThrow(`not owned by ${ACCESS_REGISTRY_PROGRAM_ADDRESS}`);
   });
 
   it("opens a position", async () => {
     const opened = await openPosition(svm, client, {
       pool,
-      owner: market.lpOwner.publicKey,
+      owner: market.lpOwner.address,
       payer: market.payer,
       tickRanges,
     });
@@ -71,7 +66,7 @@ describe("e2e", () => {
   });
 
   it("adds liquidity", async () => {
-    const maxToken = new BN(50_000);
+    const maxToken = 50_000n;
     await addLiquidity(svm, client, {
       pool,
       nftMint,
@@ -104,24 +99,24 @@ describe("e2e", () => {
     });
 
     expect(
-      getTokenAmount(svm, deriveReserve(market.tokenXMint, pool)).toString(),
-    ).toBe(amounts.amountX.toString());
+      getTokenAmount(svm, await deriveReserve(market.tokenXMint, pool)),
+    ).toBe(amounts.amountX);
     expect(
-      getTokenAmount(svm, deriveReserve(market.tokenYMint, pool)).toString(),
-    ).toBe(amounts.amountY.toString());
-    expect(amounts.amountX.toString()).toBe(maxToken.toString());
-    expect(amounts.amountY.toString()).toBe(maxToken.toString());
+      getTokenAmount(svm, await deriveReserve(market.tokenYMint, pool)),
+    ).toBe(amounts.amountY);
+    expect(amounts.amountX).toBe(maxToken);
+    expect(amounts.amountY).toBe(maxToken);
   });
 
   it("swaps Y to X", async () => {
     const xBefore = getTokenAmount(svm, market.swapperTokenX);
     const yBefore = getTokenAmount(svm, market.swapperTokenY);
-    const inputAmount = new BN(5_000);
+    const inputAmount = 5_000n;
     const { quote } = await client.pool.quoteExactIn({
       pool,
       inputAmount,
       swapForY: false,
-      swapper: market.swapper.publicKey,
+      swapper: market.swapper.address,
     });
 
     await swap(svm, client, {
@@ -135,25 +130,23 @@ describe("e2e", () => {
     });
 
     expect({
-      paid: yBefore.sub(getTokenAmount(svm, market.swapperTokenY)).toString(),
-      received: getTokenAmount(svm, market.swapperTokenX)
-        .sub(xBefore)
-        .toString(),
+      paid: yBefore - getTokenAmount(svm, market.swapperTokenY),
+      received: getTokenAmount(svm, market.swapperTokenX) - xBefore,
     }).toEqual({
-      paid: inputAmount.toString(),
-      received: quote.transferFeeExcludedOutAmount.toString(),
+      paid: inputAmount,
+      received: quote.transferFeeExcludedOutAmount,
     });
   });
 
   it("swaps X to Y", async () => {
     const xBefore = getTokenAmount(svm, market.swapperTokenX);
     const yBefore = getTokenAmount(svm, market.swapperTokenY);
-    const inputAmount = new BN(5_000);
+    const inputAmount = 5_000n;
     const { quote } = await client.pool.quoteExactIn({
       pool,
       inputAmount,
       swapForY: true,
-      swapper: market.swapper.publicKey,
+      swapper: market.swapper.address,
     });
 
     await swap(svm, client, {
@@ -167,13 +160,11 @@ describe("e2e", () => {
     });
 
     expect({
-      paid: xBefore.sub(getTokenAmount(svm, market.swapperTokenX)).toString(),
-      received: getTokenAmount(svm, market.swapperTokenY)
-        .sub(yBefore)
-        .toString(),
+      paid: xBefore - getTokenAmount(svm, market.swapperTokenX),
+      received: getTokenAmount(svm, market.swapperTokenY) - yBefore,
     }).toEqual({
-      paid: inputAmount.toString(),
-      received: quote.transferFeeExcludedOutAmount.toString(),
+      paid: inputAmount,
+      received: quote.transferFeeExcludedOutAmount,
     });
   });
 
@@ -186,8 +177,8 @@ describe("e2e", () => {
     // The sole position spans the active range and its fee checkpoints are
     // zero, so its fee growth inside equals the pool's global fee growth and
     // the claim is exactly liquidity * feeGrowthGlobal >> 64.
-    const expectedX = poolState.feeGrowthGlobalX.mul(liquidity).shrn(64);
-    const expectedY = poolState.feeGrowthGlobalY.mul(liquidity).shrn(64);
+    const expectedX = (poolState.feeGrowthGlobalX * liquidity) >> 64n;
+    const expectedY = (poolState.feeGrowthGlobalY * liquidity) >> 64n;
 
     await claimFee(svm, client, {
       pool,
@@ -200,25 +191,21 @@ describe("e2e", () => {
       tickRanges,
     });
 
-    expect(big(expectedX)).toBeGreaterThan(0n);
-    expect(big(expectedY)).toBeGreaterThan(0n);
-    expect(getTokenAmount(svm, market.lpTokenX).sub(xBefore).toString()).toBe(
-      expectedX.toString(),
-    );
-    expect(getTokenAmount(svm, market.lpTokenY).sub(yBefore).toString()).toBe(
-      expectedY.toString(),
-    );
+    expect(expectedX).toBeGreaterThan(0n);
+    expect(expectedY).toBeGreaterThan(0n);
+    expect(getTokenAmount(svm, market.lpTokenX) - xBefore).toBe(expectedX);
+    expect(getTokenAmount(svm, market.lpTokenY) - yBefore).toBe(expectedY);
   });
 
   it("removes liquidity", async () => {
     const liquidity = await getPositionTotalLiquidity(client, nftMint);
-    expect(big(liquidity)).toBeGreaterThan(0n);
+    expect(liquidity).toBeGreaterThan(0n);
 
     const xBefore = getTokenAmount(svm, market.lpTokenX);
     const yBefore = getTokenAmount(svm, market.lpTokenY);
     const poolState = await client.state.fetchPool(pool);
     const expected = getAmountsFromLiquidity({
-      liquidity: liquidity.neg(),
+      liquidity: -liquidity,
       tickLowerId,
       tickUpperId,
       tickCurrentId: poolState.tickCurrentId,
@@ -237,32 +224,25 @@ describe("e2e", () => {
       withdrawals: [{ positionIndex: 0, liquidity }],
     });
 
-    expect((await getPositionTotalLiquidity(client, nftMint)).isZero()).toBe(
-      true,
+    expect(await getPositionTotalLiquidity(client, nftMint)).toBe(0n);
+    expect(getTokenAmount(svm, market.lpTokenX) - xBefore).toBe(
+      expected.amountX,
     );
-    expect(getTokenAmount(svm, market.lpTokenX).sub(xBefore).toString()).toBe(
-      expected.amountX.toString(),
-    );
-    expect(getTokenAmount(svm, market.lpTokenY).sub(yBefore).toString()).toBe(
-      expected.amountY.toString(),
+    expect(getTokenAmount(svm, market.lpTokenY) - yBefore).toBe(
+      expected.amountY,
     );
   });
 
   it("closes the position", async () => {
-    const position = derivePosition(nftMint);
-    const nftAccount = getAssociatedTokenAddressSync(
-      nftMint,
-      market.lpOwner.publicKey,
-      true,
-      TOKEN_2022_PROGRAM_ID,
-    );
-    const lamportsBefore = svm.getBalance(market.lpOwner.publicKey) ?? 0n;
+    const position = await derivePosition(nftMint);
+    const nftAccount = await findNftAccount(nftMint, market.lpOwner.address);
+    const lamportsBefore = svm.getBalance(market.lpOwner.address) ?? 0n;
 
     await closePosition(svm, client, {
       pool,
       nftMint,
       owner: market.lpOwner,
-      rentReceiver: market.lpOwner.publicKey,
+      rentReceiver: market.lpOwner.address,
       tickRanges,
     });
 
@@ -270,7 +250,7 @@ describe("e2e", () => {
     expect(accountExists(svm, nftMint)).toBe(false);
     expect(accountExists(svm, nftAccount)).toBe(false);
     expect(
-      (svm.getBalance(market.lpOwner.publicKey) ?? 0n) > lamportsBefore,
+      (svm.getBalance(market.lpOwner.address) ?? 0n) > lamportsBefore,
     ).toBe(true);
   });
 });

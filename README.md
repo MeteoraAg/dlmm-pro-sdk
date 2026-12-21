@@ -7,60 +7,108 @@ The function reference is in [docs.md](docs.md).
 ## Installation
 
 ```bash
-pnpm add @meteora-ag/dlmm-pro-sdk
+pnpm add @meteora-ag/dlmm-pro-sdk @solana/kit
 # or
-npm install @meteora-ag/dlmm-pro-sdk
+npm install @meteora-ag/dlmm-pro-sdk @solana/kit
 ```
+
+The SDK is built on [`@solana/kit`](https://github.com/anza-xyz/kit), a peer
+dependency. Releases up to 0.2.0 are built on `@solana/web3.js` 1.x; the
+changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Client
 
 ```typescript
-import { Connection } from "@solana/web3.js";
+import { createSolanaRpc } from "@solana/kit";
 import { DlmmProClient } from "@meteora-ag/dlmm-pro-sdk";
 
-const connection = new Connection("https://api.mainnet-beta.solana.com");
-const client = new DlmmProClient(connection); // commitment "confirmed"
+const rpc = createSolanaRpc("https://api.mainnet-beta.solana.com");
+const client = new DlmmProClient(rpc);
 ```
 
 `client.pool`, `client.position`, `client.limitOrder`, and `client.reward`
-build unsigned transactions with the fee payer set; `client.state` reads accounts. Builders resolve Token-2022
+build the instructions of a transaction; `client.state` reads accounts. Builders resolve Token-2022
 transfer-hook accounts and the pool's bitmap extension when you omit them,
 and the limit-order builders derive their tick arrays. User token accounts
 default to associated token accounts, created when missing, and native SOL is
 wrapped and unwrapped in the same transaction.
 
+A builder takes a `TransactionSigner` for each account that signs and an
+`Address` for every other account, and returns `{ instructions }` with the
+signers attached. Put the instructions in a transaction message, then sign
+and send it:
+
+```typescript
+import {
+  appendTransactionMessageInstructions,
+  assertIsTransactionWithBlockhashLifetime,
+  createSolanaRpcSubscriptions,
+  createTransactionMessage,
+  generateKeyPairSigner,
+  pipe,
+  sendAndConfirmTransactionFactory,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  signTransactionMessageWithSigners,
+  type Instruction,
+  type TransactionSigner,
+} from "@solana/kit";
+
+const rpcSubscriptions = createSolanaRpcSubscriptions(
+  "wss://api.mainnet-beta.solana.com",
+);
+const sendAndConfirm = sendAndConfirmTransactionFactory({
+  rpc,
+  rpcSubscriptions,
+});
+
+async function send(instructions: Instruction[], feePayer: TransactionSigner) {
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
+  const message = pipe(
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayerSigner(feePayer, m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+  );
+  const transaction = await signTransactionMessageWithSigners(message);
+  assertIsTransactionWithBlockhashLifetime(transaction);
+  await sendAndConfirm(transaction, { commitment: "confirmed" });
+}
+```
+
+The examples below use this `send`.
+
 ## Swap
 
 ```typescript
 const poolState = await client.state.fetchPool(pool);
-const inputAmount = new BN(1_000_000);
+const inputAmount = 1_000_000n;
 const { quote, tickArrays, tickArrayBitmapExtension } =
   await client.pool.quoteExactIn({
     pool,
     inputAmount,
     swapForY: true, // sell X for Y
-    swapper: user.publicKey,
+    swapper: user.address,
   });
-if (!quote.amountLeft.isZero()) {
+if (quote.amountLeft !== 0n) {
   throw new Error("Not enough liquidity for this input");
 }
 
-const { tx } = await client.pool.swap({
+const { instructions } = await client.pool.swap({
   pool,
   tokenXMint: poolState.tokenXMint,
   tokenYMint: poolState.tokenYMint,
-  user: user.publicKey,
+  user,
   swapForY: true,
   tickArrays,
   tickArrayBitmapExtension,
   parameters: {
     inputAmount,
-    minimumOutputAmount: quote.transferFeeExcludedOutAmount
-      .muln(9_950)
-      .divn(10_000), // 0.5% slippage
+    minimumOutputAmount:
+      (quote.transferFeeExcludedOutAmount * 9_950n) / 10_000n, // 0.5% slippage
   },
 });
-await sendAndConfirmTransaction(connection, tx, [user]);
+await send(instructions, user);
 ```
 
 ## Open a position and add liquidity
@@ -75,18 +123,18 @@ const tickRanges = [
   },
 ];
 
-const nft = Keypair.generate();
+const nft = await generateKeyPairSigner();
 const opened = await client.position.openPosition({
   pool,
-  owner: owner.publicKey,
-  payer: owner.publicKey,
-  nftMint: nft.publicKey,
+  owner: owner.address,
+  payer: owner,
+  nftMint: nft,
   tickRanges,
 });
-await sendAndConfirmTransaction(connection, opened.tx, [owner, nft]);
+await send(opened.instructions, owner);
 
-const maxAmountX = new BN(1_000_000);
-const maxAmountY = new BN(1_000_000);
+const maxAmountX = 1_000_000n;
+const maxAmountY = 1_000_000n;
 const liquidity = getLiquidityFromAmounts({
   maxTokenX: maxAmountX,
   maxTokenY: maxAmountY,
@@ -97,9 +145,9 @@ const liquidity = getLiquidityFromAmounts({
 });
 const added = await client.position.addLiquidity({
   pool,
-  nftMint: nft.publicKey,
-  owner: owner.publicKey,
-  signer: owner.publicKey,
+  nftMint: nft.address,
+  owner: owner.address,
+  signer: owner,
   tokenXMint: poolState.tokenXMint,
   tokenYMint: poolState.tokenYMint,
   tickRanges,
@@ -111,7 +159,7 @@ const added = await client.position.addLiquidity({
     liquidities: [liquidity],
   },
 });
-await sendAndConfirmTransaction(connection, added.tx, [owner]);
+await send(added.instructions, owner);
 ```
 
 `buildLiquidityShape`, `multiplierFromAmounts`, and `addLiquidityByWeight`
@@ -123,19 +171,19 @@ custom profile; see [docs.md](docs.md#liquidity-shape-functions).
 ```typescript
 const claimable = await client.position.getClaimableFees({
   pool,
-  nftMint: nft.publicKey,
+  nftMint: nft.address,
 });
-const { tx } = await client.position.claimFee({
+const { instructions } = await client.position.claimFee({
   pool,
-  nftMint: nft.publicKey,
-  owner: owner.publicKey,
-  signer: owner.publicKey,
+  nftMint: nft.address,
+  owner: owner.address,
+  signer: owner,
   tokenXMint: poolState.tokenXMint,
   tokenYMint: poolState.tokenYMint,
   bitmap: claimable.bitmap,
   tickRanges: claimable.tickRanges,
 });
-await sendAndConfirmTransaction(connection, tx, [owner]);
+await send(instructions, owner);
 ```
 
 ## Rust
@@ -203,6 +251,7 @@ pnpm typecheck
 pnpm test
 pnpm test:charts # charts the liquidity shapes in the strategy tests
 pnpm build
+pnpm generate   # regenerates src/generated from the IDL
 
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings

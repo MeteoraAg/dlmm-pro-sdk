@@ -1,15 +1,21 @@
-import BN from "bn.js";
 import { MAX_LIQUIDITY_WEIGHT, POSITION_MAX_RANGE } from "../constants";
 import { PoolError } from "../errors";
+import type { AddLiquidityByWeightParameters } from "../generated";
 import {
   getDeltaAmountX,
   getDeltaAmountY,
   getLiquidityFromAmountX,
   getLiquidityFromAmountY,
 } from "../math/curve_math";
-import { I128_MAX, U128_MAX, safeMul } from "../math/safe_math";
+import {
+  I128_MAX,
+  U128_MAX,
+  bitLength,
+  minBigInt,
+  safeMul,
+} from "../math/safe_math";
 import { getSqrtPriceFromTickId } from "../math/tick_math";
-import { Rounding, type AddLiquidityByWeightParameters } from "../types";
+import { Rounding, type NullableOptions } from "../types";
 import {
   assertOptionalU16,
   assertU64,
@@ -26,13 +32,13 @@ import {
  * `multiplierFromAmounts` does this when given the mints.
  */
 export function getLiquidityFromAmounts(args: {
-  maxTokenX: BN;
-  maxTokenY: BN;
+  maxTokenX: bigint;
+  maxTokenY: bigint;
   tickLowerId: number;
   tickUpperId: number;
   tickCurrentId: number;
-  currentSqrtPrice: BN;
-}): BN {
+  currentSqrtPrice: bigint;
+}): bigint {
   const sqrtPriceLower = getSqrtPriceFromTickId(args.tickLowerId);
   const sqrtPriceUpper = getSqrtPriceFromTickId(args.tickUpperId);
 
@@ -59,7 +65,7 @@ export function getLiquidityFromAmounts(args: {
     args.maxTokenY,
   );
   if (liquidityX !== null && liquidityY !== null) {
-    return requireLiquidity(BN.min(liquidityX, liquidityY));
+    return requireLiquidity(minBigInt(liquidityX, liquidityY));
   }
   return requireLiquidity(liquidityX ?? liquidityY);
 }
@@ -68,13 +74,13 @@ export function getAmountsFromLiquidity(args: {
   tickCurrentId: number;
   tickLowerId: number;
   tickUpperId: number;
-  currentSqrtPrice: BN;
-  liquidity: BN;
-}): { amountX: BN; amountY: BN } {
+  currentSqrtPrice: bigint;
+  liquidity: bigint;
+}): { amountX: bigint; amountY: bigint } {
   const sqrtPriceLower = getSqrtPriceFromTickId(args.tickLowerId);
   const sqrtPriceUpper = getSqrtPriceFromTickId(args.tickUpperId);
-  const round = args.liquidity.isNeg() ? Rounding.Down : Rounding.Up;
-  const liquidity = args.liquidity.abs();
+  const round = args.liquidity < 0n ? Rounding.Down : Rounding.Up;
+  const liquidity = args.liquidity < 0n ? -args.liquidity : args.liquidity;
 
   if (args.tickCurrentId < args.tickLowerId) {
     return {
@@ -84,12 +90,12 @@ export function getAmountsFromLiquidity(args: {
         liquidity,
         round,
       ),
-      amountY: new BN(0),
+      amountY: 0n,
     };
   }
   if (args.tickCurrentId >= args.tickUpperId) {
     return {
-      amountX: new BN(0),
+      amountX: 0n,
       amountY: getDeltaAmountY(
         sqrtPriceLower,
         sqrtPriceUpper,
@@ -114,11 +120,11 @@ export function getAmountsFromLiquidity(args: {
   };
 }
 
-export function liquidityBitmap(positionIndexes: number[]): BN {
+export function liquidityBitmap(positionIndexes: number[]): bigint {
   if (positionIndexes.length === 0) {
     throw PoolError.invalidParameters("positionIndexes must not be empty");
   }
-  let bitmap = new BN(0);
+  let bitmap = 0n;
   const seen = new Set<number>();
   for (const index of positionIndexes) {
     if (!isIntegerIn(index, 0, POSITION_MAX_RANGE - 1) || seen.has(index)) {
@@ -127,24 +133,20 @@ export function liquidityBitmap(positionIndexes: number[]): BN {
       );
     }
     seen.add(index);
-    bitmap = bitmap.or(new BN(1).shln(index));
+    bitmap = bitmap | (1n << BigInt(index));
   }
   return bitmap;
 }
 
-export function positionIndexesFromBitmap(bitmap: BN): number[] {
-  if (
-    bitmap.isNeg() ||
-    bitmap.isZero() ||
-    bitmap.bitLength() > POSITION_MAX_RANGE
-  ) {
+export function positionIndexesFromBitmap(bitmap: bigint): number[] {
+  if (bitmap <= 0n || bitLength(bitmap) > POSITION_MAX_RANGE) {
     throw PoolError.invalidParameters(
       "bitmap must select at least one position below POSITION_MAX_RANGE",
     );
   }
   const indexes: number[] = [];
   for (let index = 0; index < POSITION_MAX_RANGE; index++) {
-    if (bitmap.testn(index)) {
+    if (((bitmap >> BigInt(index)) & 1n) === 1n) {
       indexes.push(index);
     }
   }
@@ -156,7 +158,7 @@ export function isLiquidityWeight(weight: number): boolean {
   return isIntegerIn(weight, 1, MAX_LIQUIDITY_WEIGHT);
 }
 
-function assertOnePerSlot(bitmap: BN, length: number): void {
+function assertOnePerSlot(bitmap: bigint, length: number): void {
   if (positionIndexesFromBitmap(bitmap).length !== length) {
     throw PoolError.invalidParameters(
       "liquidities must have one entry per bitmap slot",
@@ -164,28 +166,31 @@ function assertOnePerSlot(bitmap: BN, length: number): void {
   }
 }
 
-export function validateBitmapLiquidities(bitmap: BN, liquidities: BN[]): void {
+export function validateBitmapLiquidities(
+  bitmap: bigint,
+  liquidities: bigint[],
+): void {
   assertOnePerSlot(bitmap, liquidities.length);
   for (const liquidity of liquidities) {
     assertU128(liquidity, "liquidities");
-    if (liquidity.isZero()) {
+    if (liquidity === 0n) {
       throw PoolError.liquidityIsZero();
     }
-    if (liquidity.gt(I128_MAX)) {
+    if (liquidity > I128_MAX) {
       throw PoolError.liquidityIsTooHigh();
     }
   }
 }
 
 export function validateAddLiquidityByWeightParameters(
-  parameters: AddLiquidityByWeightParameters,
+  parameters: NullableOptions<AddLiquidityByWeightParameters>,
 ): void {
   const { multiplier, liquidities: weights } = parameters;
   assertU64(parameters.maxAmountX, "maxAmountX");
   assertU64(parameters.maxAmountY, "maxAmountY");
   assertOptionalU16(parameters.expectedLayoutVersion, "expectedLayoutVersion");
   assertU128(multiplier, "multiplier");
-  if (multiplier.isZero()) {
+  if (multiplier === 0n) {
     throw PoolError.liquidityIsZero();
   }
   assertOnePerSlot(parameters.bitmap, weights.length);
@@ -195,14 +200,14 @@ export function validateAddLiquidityByWeightParameters(
         "liquidities must be weights in 1..=MAX_LIQUIDITY_WEIGHT",
       );
     }
-    if (safeMul(multiplier, new BN(weight), U128_MAX).gt(I128_MAX)) {
+    if (safeMul(multiplier, BigInt(weight), U128_MAX) > I128_MAX) {
       throw PoolError.liquidityIsTooHigh();
     }
   }
 }
 
-function requireLiquidity(liquidity: BN | null): BN {
-  if (!liquidity || liquidity.isZero()) {
+function requireLiquidity(liquidity: bigint | null): bigint {
+  if (liquidity === null || liquidity === 0n) {
     throw PoolError.liquidityIsZero();
   }
   return liquidity;

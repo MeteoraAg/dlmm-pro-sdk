@@ -1,26 +1,27 @@
-import { BN } from "@coral-xyz/anchor";
-import { PublicKey } from "@solana/web3.js";
+import type { Address } from "@solana/kit";
 import {
   ActivationType,
   BaseFeeMode,
   CollectFeeMode,
+  DEFAULT_ADDRESS,
   encodeFixedBaseFeeData,
   type DynamicFeeParameters,
   type InitializePoolWithDynamicParameters,
+  type NullableOptions,
   type StaticConfigParameters,
 } from "../../src";
 
-let configIndex = 0;
+let configIndex = 0n;
 
 /** Config PDAs are seeded by an index, so each config takes the next one. */
-export function nextConfigIndex(): BN {
-  configIndex += 1;
-  return new BN(configIndex);
+export function nextConfigIndex(): bigint {
+  configIndex += 1n;
+  return configIndex;
 }
 
 export function defaultStaticConfigArgs(
-  poolCreatorAuthority: PublicKey | null = PublicKey.default,
-): StaticConfigParameters {
+  poolCreatorAuthority: Address | null = DEFAULT_ADDRESS,
+): NullableOptions<StaticConfigParameters> {
   return {
     poolFees: {
       baseFeeParameter: {
@@ -38,8 +39,8 @@ export function defaultStaticConfigArgs(
 }
 
 export function defaultDynamicPoolParameters(
-  initialSqrtPrice: BN,
-): InitializePoolWithDynamicParameters {
+  initialSqrtPrice: bigint,
+): NullableOptions<InitializePoolWithDynamicParameters> {
   return {
     poolFees: {
       baseFeeParameter: {

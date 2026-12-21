@@ -1,40 +1,46 @@
 import {
-  createCloseAccountInstruction,
-  createSyncNativeInstruction,
-  getAssociatedTokenAddressSync,
-  NATIVE_MINT,
-  TOKEN_2022_PROGRAM_ID,
-  TOKEN_PROGRAM_ID,
-} from "@solana/spl-token";
+  AccountRole,
+  fetchEncodedAccount,
+  getAddressDecoder,
+  type Address,
+  type Instruction,
+  type TransactionSigner,
+} from "@solana/kit";
+import { getTransferSolInstruction } from "@solana-program/system";
 import {
-  PublicKey,
-  SystemProgram,
-  type Commitment,
-  type Connection,
-  type TransactionInstruction,
-} from "@solana/web3.js";
+  findAssociatedTokenPda,
+  getCloseAccountInstruction,
+  getSyncNativeInstructionDataEncoder,
+  TOKEN_2022_PROGRAM_ADDRESS,
+  TOKEN_PROGRAM_ADDRESS,
+} from "@solana-program/token-2022";
+import { NATIVE_MINT } from "../constants";
 import { PoolError } from "../errors";
 import { TokenProgramFlags } from "../types";
-import { readMintAccount } from "./account_reads";
+import { readMintAccount, type DlmmProRpc } from "./account_reads";
 
-export function findNftAccount(
-  nftMint: PublicKey,
-  owner: PublicKey,
-): PublicKey {
-  return getAssociatedTokenAddressSync(
-    nftMint,
-    owner,
-    true,
-    TOKEN_2022_PROGRAM_ID,
-  );
+export async function findAssociatedTokenAccount(
+  mint: Address,
+  owner: Address,
+  tokenProgram: Address,
+): Promise<Address> {
+  const [account] = await findAssociatedTokenPda({ mint, owner, tokenProgram });
+  return account;
 }
 
-export function getTokenProgram(tokenProgramFlag: number): PublicKey {
+export function findNftAccount(
+  nftMint: Address,
+  owner: Address,
+): Promise<Address> {
+  return findAssociatedTokenAccount(nftMint, owner, TOKEN_2022_PROGRAM_ADDRESS);
+}
+
+export function getTokenProgram(tokenProgramFlag: number): Address {
   switch (tokenProgramFlag) {
     case TokenProgramFlags.TokenProgram:
-      return TOKEN_PROGRAM_ID;
+      return TOKEN_PROGRAM_ADDRESS;
     case TokenProgramFlags.TokenProgram2022:
-      return TOKEN_2022_PROGRAM_ID;
+      return TOKEN_2022_PROGRAM_ADDRESS;
     default:
       throw PoolError.typeCastFailed();
   }
@@ -42,55 +48,60 @@ export function getTokenProgram(tokenProgramFlag: number): PublicKey {
 
 /** Mint stored in the first 32 bytes of an SPL or Token-2022 token account. */
 export async function readTokenAccountMint(
-  connection: Connection,
-  address: PublicKey,
-  commitment: Commitment,
-): Promise<PublicKey> {
-  const info = await connection.getAccountInfo(address, commitment);
-  if (!info || info.data.length < 32) {
+  rpc: DlmmProRpc,
+  address: Address,
+): Promise<Address> {
+  const account = await fetchEncodedAccount(rpc, address);
+  if (!account.exists || account.data.length < 32) {
     throw PoolError.invalidAccount();
   }
-  return new PublicKey(info.data.subarray(0, 32));
+  return getAddressDecoder().decode(account.data);
 }
 
 export async function resolveTokenProgram(
-  connection: Connection,
-  tokenMint: PublicKey,
-  commitment?: Commitment,
-): Promise<PublicKey> {
-  return (await readMintAccount(connection, tokenMint, commitment)).owner;
+  rpc: DlmmProRpc,
+  tokenMint: Address,
+): Promise<Address> {
+  return (await readMintAccount(rpc, tokenMint)).programAddress;
 }
 
-export function isNativeSol(mint: PublicKey): boolean {
-  return mint.equals(NATIVE_MINT);
+export function isNativeSol(mint: Address): boolean {
+  return mint === NATIVE_MINT;
 }
 
 /** Transfer lamports into an existing wrapped SOL account and sync its balance. */
 export function wrapSOLInstruction(
-  from: PublicKey,
-  to: PublicKey,
+  from: TransactionSigner,
+  to: Address,
   amount: bigint,
-): TransactionInstruction[] {
+): Instruction[] {
   return [
-    SystemProgram.transfer({
-      fromPubkey: from,
-      toPubkey: to,
-      lamports: amount,
-    }),
-    createSyncNativeInstruction(to, TOKEN_PROGRAM_ID),
+    getTransferSolInstruction({ source: from, destination: to, amount }),
+    // The client's SyncNative builder adds the rent sysvar, which the SPL
+    // Token program does not read.
+    {
+      programAddress: TOKEN_PROGRAM_ADDRESS,
+      accounts: [{ address: to, role: AccountRole.WRITABLE }],
+      data: getSyncNativeInstructionDataEncoder().encode({}),
+    },
   ];
 }
 
 /** Close the owner's wrapped SOL account and send the lamports to receiver. */
-export function unwrapSOLInstruction(
-  owner: PublicKey,
-  receiver: PublicKey = owner,
-): TransactionInstruction {
-  return createCloseAccountInstruction(
-    getAssociatedTokenAddressSync(NATIVE_MINT, owner, true, TOKEN_PROGRAM_ID),
-    receiver,
-    owner,
-    [],
-    TOKEN_PROGRAM_ID,
+export async function unwrapSOLInstruction(
+  owner: TransactionSigner,
+  receiver: Address = owner.address,
+): Promise<Instruction> {
+  return getCloseAccountInstruction(
+    {
+      account: await findAssociatedTokenAccount(
+        NATIVE_MINT,
+        owner.address,
+        TOKEN_PROGRAM_ADDRESS,
+      ),
+      destination: receiver,
+      owner,
+    },
+    { programAddress: TOKEN_PROGRAM_ADDRESS },
   );
 }

@@ -1,4 +1,3 @@
-import { BN } from "@coral-xyz/anchor";
 import { describe, expect, it } from "vitest";
 import {
   getLiquidityFromAmounts,
@@ -20,7 +19,7 @@ import {
   splitFees,
 } from "../src/math";
 import { getProtocolFeeSharingResult } from "../src/quote";
-import { big, SQRT_PRICE_ONE } from "./helpers";
+import { SQRT_PRICE_ONE } from "./helpers";
 
 // [tick, sqrtPrice(tick), sqrtPrice(-tick)].
 const EXACT_BIT_VALUES: [number, string, string][] = [
@@ -55,22 +54,22 @@ describe("tick math", () => {
   });
 
   it("rounds down between ticks", () => {
-    expect(tickIdFromSqrtPrice(SQRT_PRICE_ONE.addn(1))).toBe(0);
-    expect(tickIdFromSqrtPrice(SQRT_PRICE_ONE.subn(1))).toBe(-1);
+    expect(tickIdFromSqrtPrice(SQRT_PRICE_ONE + 1n)).toBe(0);
+    expect(tickIdFromSqrtPrice(SQRT_PRICE_ONE - 1n)).toBe(-1);
   });
 
   it("rejects prices outside the supported range", () => {
-    expect(() => tickIdFromSqrtPrice(MIN_SQRT_PRICE.subn(1))).toThrow(
+    expect(() => tickIdFromSqrtPrice(MIN_SQRT_PRICE - 1n)).toThrow(
       expect.objectContaining({ code: PoolErrorCode.InvalidParameters }),
     );
-    expect(() => tickIdFromSqrtPrice(MAX_SQRT_PRICE.addn(1))).toThrow(
+    expect(() => tickIdFromSqrtPrice(MAX_SQRT_PRICE + 1n)).toThrow(
       expect.objectContaining({ code: PoolErrorCode.InvalidParameters }),
     );
   });
 
   it("rejects tick ids outside the tick bounds", () => {
-    expect(getSqrtPriceFromTickId(MIN_TICK_ID).eq(MIN_SQRT_PRICE)).toBe(true);
-    expect(getSqrtPriceFromTickId(MAX_TICK_ID).eq(MAX_SQRT_PRICE)).toBe(true);
+    expect(getSqrtPriceFromTickId(MIN_TICK_ID)).toBe(MIN_SQRT_PRICE);
+    expect(getSqrtPriceFromTickId(MAX_TICK_ID)).toBe(MAX_SQRT_PRICE);
     expect(tickIdFromSqrtPrice(MIN_SQRT_PRICE)).toBe(MIN_TICK_ID);
     expect(tickIdFromSqrtPrice(MAX_SQRT_PRICE)).toBe(MAX_TICK_ID);
     // 524288 is 2^19, which the conversion would read as tick 0.
@@ -85,8 +84,8 @@ describe("tick math", () => {
     const minusOne = getSqrtPriceFromTickId(-1);
     const zero = getSqrtPriceFromTickId(0);
     const plusOne = getSqrtPriceFromTickId(1);
-    expect(big(minusOne)).toBeLessThan(big(zero));
-    expect(big(zero)).toBeLessThan(big(plusOne));
+    expect(minusOne).toBeLessThan(zero);
+    expect(zero).toBeLessThan(plusOne);
     expect(tickIdFromSqrtPrice(minusOne)).toBe(-1);
     expect(tickIdFromSqrtPrice(plusOne)).toBe(1);
   });
@@ -108,8 +107,8 @@ describe("tick math", () => {
       for (const tick of boundary === 0 ? [0] : [boundary, -boundary]) {
         const sqrtPrice = getSqrtPriceFromTickId(tick);
         expect(tickIdFromSqrtPrice(sqrtPrice)).toBe(tick);
-        expect(tickIdFromSqrtPrice(sqrtPrice.addn(1))).toBe(tick);
-        expect(tickIdFromSqrtPrice(sqrtPrice.subn(1))).toBe(tick - 1);
+        expect(tickIdFromSqrtPrice(sqrtPrice + 1n)).toBe(tick);
+        expect(tickIdFromSqrtPrice(sqrtPrice - 1n)).toBe(tick - 1);
       }
     }
   });
@@ -117,8 +116,8 @@ describe("tick math", () => {
 
 describe("liquidity math", () => {
   it("uses the binding side when the current tick is in range", () => {
-    const maxTokenX = new BN(50_000);
-    const maxTokenY = new BN(30_000);
+    const maxTokenX = 50_000n;
+    const maxTokenY = 30_000n;
     const tickLowerId = -128;
     const tickUpperId = 128;
 
@@ -143,7 +142,7 @@ describe("liquidity math", () => {
 
     expect(liquidityX).not.toBeNull();
     expect(liquidityY).not.toBeNull();
-    expect(big(liquidityY!)).toBeLessThan(big(liquidityX!));
+    expect(liquidityY!).toBeLessThan(liquidityX!);
     expect(liquidity.toString()).toBe(liquidityY!.toString());
   });
 });
@@ -151,19 +150,19 @@ describe("liquidity math", () => {
 describe("fee sharing math", () => {
   it("splits an amount by numerator/denominator", () => {
     const [fee, remainder] = calculateSharedAmounts(
-      new BN(10_000),
-      new BN(1_000),
-      new BN(10_000),
+      10_000n,
+      1_000n,
+      10_000n,
       Rounding.Down,
     );
-    expect(fee.toNumber()).toBe(1_000);
-    expect(remainder.toNumber()).toBe(9_000);
+    expect(fee).toBe(1_000n);
+    expect(remainder).toBe(9_000n);
   });
 
   it("rounds a non-divisible split toward the requested direction", () => {
-    const amount = new BN(1_000);
-    const numerator = new BN(333);
-    const denominator = new BN(10_000);
+    const amount = 1_000n;
+    const numerator = 333n;
+    const denominator = 10_000n;
 
     const [downFee, downRemainder] = calculateSharedAmounts(
       amount,
@@ -171,8 +170,8 @@ describe("fee sharing math", () => {
       denominator,
       Rounding.Down,
     );
-    expect(downFee.toNumber()).toBe(33);
-    expect(downRemainder.toNumber()).toBe(967);
+    expect(downFee).toBe(33n);
+    expect(downRemainder).toBe(967n);
 
     const [upFee, upRemainder] = calculateSharedAmounts(
       amount,
@@ -180,13 +179,13 @@ describe("fee sharing math", () => {
       denominator,
       Rounding.Up,
     );
-    expect(upFee.toNumber()).toBe(34);
-    expect(upRemainder.toNumber()).toBe(966);
+    expect(upFee).toBe(34n);
+    expect(upRemainder).toBe(966n);
   });
 
   it("splits fees up for the mm share and down for the protocol cuts", () => {
     const split = splitFees(
-      new BN(101),
+      101n,
       {
         feesOnInput: true,
         feesOnTokenX: true,
@@ -197,28 +196,28 @@ describe("fee sharing math", () => {
         partnerFeeBps: 0,
       },
       {
-        amountIn: new BN(3),
-        amountLeft: new BN(0),
-        outAmount: new BN(2),
-        mmAmountIn: new BN(1),
-        mmAmountOut: new BN(0),
-        processedOrderAmountOut: new BN(0),
-        openOrderAmountOut: new BN(2),
+        amountIn: 3n,
+        amountLeft: 0n,
+        outAmount: 2n,
+        mmAmountIn: 1n,
+        mmAmountOut: 0n,
+        processedOrderAmountOut: 0n,
+        openOrderAmountOut: 2n,
         nextSqrtPrice: SQRT_PRICE_ONE,
       },
     );
 
     // totalMmFee = ceil(101 * 1 / 3) = 34, totalLimitOrderFee = 67
     // protocolOnMm = floor(34 * 10%) = 3, protocolOnLimitOrder = floor(67 * 50%) = 33
-    expect(split.protocolFeeOnMmFee.toNumber()).toBe(3);
-    expect(split.mmFee.toNumber()).toBe(31);
-    expect(split.protocolFeeOnLimitOrderFee.toNumber()).toBe(33);
-    expect(split.limitOrderFee.toNumber()).toBe(34);
+    expect(split.protocolFeeOnMmFee).toBe(3n);
+    expect(split.mmFee).toBe(31n);
+    expect(split.protocolFeeOnLimitOrderFee).toBe(33n);
+    expect(split.limitOrderFee).toBe(34n);
   });
 
   it("gives the whole fee to the protocol when nothing was filled", () => {
     const split = splitFees(
-      new BN(101),
+      101n,
       {
         feesOnInput: false,
         feesOnTokenX: true,
@@ -229,25 +228,25 @@ describe("fee sharing math", () => {
         partnerFeeBps: 0,
       },
       {
-        amountIn: new BN(101),
-        amountLeft: new BN(0),
-        outAmount: new BN(0),
-        mmAmountIn: new BN(101),
-        mmAmountOut: new BN(0),
-        processedOrderAmountOut: new BN(0),
-        openOrderAmountOut: new BN(0),
+        amountIn: 101n,
+        amountLeft: 0n,
+        outAmount: 0n,
+        mmAmountIn: 101n,
+        mmAmountOut: 0n,
+        processedOrderAmountOut: 0n,
+        openOrderAmountOut: 0n,
         nextSqrtPrice: SQRT_PRICE_ONE,
       },
     );
 
-    expect(split.protocolFeeOnMmFee.toNumber()).toBe(101);
-    expect(split.mmFee.toNumber()).toBe(0);
-    expect(split.protocolFeeOnLimitOrderFee.toNumber()).toBe(0);
-    expect(split.limitOrderFee.toNumber()).toBe(0);
+    expect(split.protocolFeeOnMmFee).toBe(101n);
+    expect(split.mmFee).toBe(0n);
+    expect(split.protocolFeeOnLimitOrderFee).toBe(0n);
+    expect(split.limitOrderFee).toBe(0n);
   });
 
   describe("limit order input that rounds down to zero output", () => {
-    const TOTAL_FEE = new BN(100_000);
+    const TOTAL_FEE = 100_000n;
 
     function splitAndShare(hasReferral: boolean, mmAmountIn: number) {
       const feeSetting = {
@@ -260,20 +259,20 @@ describe("fee sharing math", () => {
         partnerFeeBps: 0,
       };
       const split = splitFees(TOTAL_FEE, feeSetting, {
-        amountIn: new BN(100_000),
-        amountLeft: new BN(0),
-        outAmount: new BN(mmAmountIn),
-        mmAmountIn: new BN(mmAmountIn),
-        mmAmountOut: new BN(mmAmountIn),
-        processedOrderAmountOut: new BN(0),
-        openOrderAmountOut: new BN(0),
-        nextSqrtPrice: new BN(0),
+        amountIn: 100_000n,
+        amountLeft: 0n,
+        outAmount: BigInt(mmAmountIn),
+        mmAmountIn: BigInt(mmAmountIn),
+        mmAmountOut: BigInt(mmAmountIn),
+        processedOrderAmountOut: 0n,
+        openOrderAmountOut: 0n,
+        nextSqrtPrice: 0n,
       });
       const sharing = getProtocolFeeSharingResult(
         {
-          userPayAmount: new BN(0),
-          userReceiveAmount: new BN(0),
-          amountLeft: new BN(0),
+          userPayAmount: 0n,
+          userReceiveAmount: 0n,
+          amountLeft: 0n,
           mmFee: split.mmFee,
           limitOrderFee: split.limitOrderFee,
           protocolFeeOnMmFee: split.protocolFeeOnMmFee,
@@ -287,31 +286,31 @@ describe("fee sharing math", () => {
     it("gives the limit order fee to the protocol in a mixed fill without referral", () => {
       const { split, sharing } = splitAndShare(false, 50_000);
 
-      expect(split.mmFee.toNumber()).toBe(45_000);
-      expect(split.limitOrderFee.toNumber()).toBe(0);
-      expect(sharing.protocolFee.toNumber()).toBe(55_000);
-      expect(sharing.hostFee.toNumber()).toBe(0);
-      expect(sharing.partnerFee.toNumber()).toBe(0);
+      expect(split.mmFee).toBe(45_000n);
+      expect(split.limitOrderFee).toBe(0n);
+      expect(sharing.protocolFee).toBe(55_000n);
+      expect(sharing.hostFee).toBe(0n);
+      expect(sharing.partnerFee).toBe(0n);
     });
 
     it("keeps the host cut capped at the mm protocol bps in a mixed fill with referral", () => {
       const { split, sharing } = splitAndShare(true, 50_000);
 
-      expect(split.mmFee.toNumber()).toBe(45_000);
-      expect(split.limitOrderFee.toNumber()).toBe(0);
-      expect(sharing.protocolFee.toNumber()).toBe(53_000);
-      expect(sharing.hostFee.toNumber()).toBe(2_000);
-      expect(sharing.partnerFee.toNumber()).toBe(0);
+      expect(split.mmFee).toBe(45_000n);
+      expect(split.limitOrderFee).toBe(0n);
+      expect(sharing.protocolFee).toBe(53_000n);
+      expect(sharing.hostFee).toBe(2_000n);
+      expect(sharing.partnerFee).toBe(0n);
     });
 
     it("gives the whole fee to the protocol in a pure limit order fill", () => {
       const { split, sharing } = splitAndShare(false, 0);
 
-      expect(split.mmFee.toNumber()).toBe(0);
-      expect(split.limitOrderFee.toNumber()).toBe(0);
-      expect(sharing.protocolFee.toNumber()).toBe(100_000);
-      expect(sharing.hostFee.toNumber()).toBe(0);
-      expect(sharing.partnerFee.toNumber()).toBe(0);
+      expect(split.mmFee).toBe(0n);
+      expect(split.limitOrderFee).toBe(0n);
+      expect(sharing.protocolFee).toBe(100_000n);
+      expect(sharing.hostFee).toBe(0n);
+      expect(sharing.partnerFee).toBe(0n);
     });
   });
 });
