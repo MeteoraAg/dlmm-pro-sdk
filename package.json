@@ -25,6 +25,10 @@
     "type": "git",
     "url": "git+https://github.com/MeteoraAg/dlmm-pro-sdk.git"
   },
+  "homepage": "https://github.com/MeteoraAg/dlmm-pro-sdk#readme",
+  "bugs": {
+    "url": "https://github.com/MeteoraAg/dlmm-pro-sdk/issues"
+  },
   "keywords": [
     "meteora-ag",
     "dlmm-pro"

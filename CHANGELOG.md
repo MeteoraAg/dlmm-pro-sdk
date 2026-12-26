@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The published package includes `docs.md` and `CHANGELOG.md`, which the README links to.
+- `package.json` now sets `homepage` and `bugs`.
 
 ### Security
 
