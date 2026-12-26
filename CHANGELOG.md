@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The published package includes `docs.md` and `CHANGELOG.md`, which the README links to.
+
 ### Security
 
 ## @meteora-ag/dlmm-pro-sdk [0.3.0] - [PR #32](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/32)
