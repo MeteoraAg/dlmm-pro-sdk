@@ -1,6 +1,6 @@
 {
   "name": "@meteora-ag/dlmm-pro-sdk",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "TypeScript SDK for the Meteora DLMM Pro program.",
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
@@ -25,12 +25,19 @@
     "type": "git",
     "url": "git+https://github.com/MeteoraAg/dlmm-pro-sdk.git"
   },
+  "homepage": "https://github.com/MeteoraAg/dlmm-pro-sdk#readme",
+  "bugs": {
+    "url": "https://github.com/MeteoraAg/dlmm-pro-sdk/issues"
+  },
   "keywords": [
     "meteora-ag",
     "dlmm-pro"
   ],
   "files": [
-    "dist"
+    "dist",
+    "docs.md",
+    "CHANGELOG.md",
+    "LICENSE"
   ],
   "scripts": {
     "build": "rm -rf dist && tsup src/index.ts --format esm,cjs && tsc -p tsconfig.build.json && printf 'export * from \"./index.js\";\\n' > dist/index.d.mts && mkdir -p dist/idl/dlmm-pro dist/idl/access-registry && cp src/idl/dlmm-pro/dlmm_pro.json dist/idl/dlmm-pro/ && cp src/idl/access-registry/access_registry.json dist/idl/access-registry/",
