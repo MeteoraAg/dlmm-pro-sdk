@@ -230,6 +230,10 @@ let tick_arrays =
 let quote = quote_exact_in(QuoteExactInParams { /* pool address, parsed accounts, mint data, clock */ })?;
 ```
 
+## CPI Example
+
+[`examples/cpi`](./examples/cpi) is an Anchor program that swaps and manages a position on DLMM Pro from its own instructions.
+
 ## Program addresses
 
 - DLMM Pro: `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n`
