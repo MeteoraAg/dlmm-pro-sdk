@@ -205,7 +205,8 @@ const client = new DlmmProClient(rpc);
   at the default commitment of `rpc`, which is `confirmed` for
   `createSolanaRpc`.
 - `client.state` throws for an account that is missing, that another program
-  owns, or that is a different account type.
+  owns, or that is a different account type. `fetchCircuitBreaker` returns
+  `null` when the account is missing or another program owns it.
 - `state.fetchTokenBadge` always reads `ACCESS_REGISTRY_PROGRAM_ADDRESS`.
 - Operator and admin instructions are not wrapped. Build them with the
   instruction builders of the [Generated Client](#generated-client).
@@ -600,7 +601,9 @@ const { quote, tickArrays, tickArrayBitmapExtension } =
 - `tickIdLimit` is in `MIN_TICK_ID..=MAX_TICK_ID` and need not be a multiple
   of the pool's tick spacing. A swap that reaches it leaves the price on that
   tick's sqrt price, with `nextTickId` at `tickIdLimit - 1` when `swapForY`
-  and at `tickIdLimit` otherwise.
+  and at `tickIdLimit` otherwise. When the input runs out while a limit order
+  at `tickIdLimit` is still unfilled, the tick is not crossed: `nextTickId` is
+  `tickIdLimit` when `swapForY` and `tickIdLimit - 1` otherwise.
 - With a `tickIdLimit`, `tickArrays` ends at the tick array holding it. When
   more than `maxTickArrays` arrays with liquidity lie on the way, the swap
   stops on the last one loaded and `nextTickId` falls short of the limit;
@@ -690,7 +693,9 @@ await send(instructions, user);
 - A swap that reaches `tickIdLimit` leaves `tickCurrentId` at
   `tickIdLimit - 1` when `swapForY` and at `tickIdLimit` otherwise, so a
   limit order can then be opened at `tickIdLimit`. Read `tickCurrentId`
-  before opening it.
+  before opening it. When the input runs out while a limit order at
+  `tickIdLimit` is still unfilled, the tick is not crossed: `tickCurrentId` is
+  `tickIdLimit` when `swapForY` and `tickIdLimit - 1` otherwise.
 - With `tickCurrentId` already below `tickIdLimit` when `swapForY`, or at or
   above it otherwise, the transaction succeeds without changing the pool, and
   `minimumOutputAmount` must be zero.
@@ -2527,9 +2532,10 @@ await send(instructions, owner);
   fee, metadata, or a transfer hook with neither a program nor an authority
   (`UnsupportedMint`). Mints in `WHITELISTED_QUOTE_MINTS` are always
   accepted.
-- The program fails with `InvalidRewardState` when the slot is already
-  initialized and `InvalidPermission` when `creator` is not the pool
-  creator.
+- The program fails with `InvalidPermission` when `creator` is not the pool
+  creator. A slot that is already initialized fails with
+  `custom program error: 0x0` from the System Program, because its reward
+  vault exists.
 
 ---
 
@@ -3680,9 +3686,10 @@ with one weight byte per slot in ascending slot order.
 - Pass `positionIndexes` when the ranges go into existing slots other than
   `0..ranges.length - 1`, for example after `expandPosition`.
 - Throws `InvalidParameters` for no ranges or more than `POSITION_MAX_RANGE`,
-  a non-positive multiplier, a weight outside `1..=255`, or
-  `positionIndexes` that do not match the ranges, and `LiquidityIsTooHigh`
-  when `multiplier * weight` exceeds `i128::MAX`.
+  a negative multiplier, a weight outside `1..=255`, or
+  `positionIndexes` that do not match the ranges, `LiquidityIsZero` for a
+  zero multiplier, and `LiquidityIsTooHigh` when `multiplier * weight`
+  exceeds `i128::MAX`.
 
 ---
 
