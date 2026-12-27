@@ -232,7 +232,7 @@ let quote = quote_exact_in(QuoteExactInParams { /* pool address, parsed accounts
 
 ## CPI Example
 
-[`examples/cpi`](./examples/cpi) is an Anchor program that swaps and manages a position on DLMM Pro from its own instructions.
+[`examples/cpi`](./examples/cpi) is an Anchor program that calls each user-facing instruction of DLMM Pro by CPI.
 
 ## Program addresses
 
