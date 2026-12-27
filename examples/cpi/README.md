@@ -70,6 +70,8 @@ cargo build-sbf
 cargo test
 ```
 
+The files in `idls` are symbolic links. If Git checked them out as text files, which it can do on Windows, replace them with copies of the files they point to.
+
 The tests of transfer hook mints also load [a hook program](./tests/fixtures/transfer_hook_counter.so) that counts transfers, taken from the [DLMM SDK](https://github.com/MeteoraAg/dlmm-sdk/tree/main/artifacts).
 
 ## Use It in Your Program
