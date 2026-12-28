@@ -6,3 +6,7 @@ allowBuilds:
   bufferutil: true
   esbuild: true
   utf-8-validate: true
+
+overrides:
+  esbuild@>=0.27.3 <0.28.1: ^0.28.1
+  vite@>=8.3.0 <8.3.7: ^8.3.7
