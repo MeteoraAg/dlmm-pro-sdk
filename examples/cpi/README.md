@@ -77,7 +77,8 @@ The tests of transfer hook mints also load [a hook program](./tests/fixtures/tra
 ## Use It in Your Program
 
 1. Copy the instruction files you need, and `src/idl/dlmm-pro/dlmm_pro.json` into an `idls` folder next to your `Cargo.toml`. In this example `idls/dlmm_pro.json` is a link to that file.
-2. Set your own program ID in `declare_id!`.
+2. Add [`declare_program!(dlmm_pro);`](https://www.anchor-lang.com/docs/features/declare-program) to your `lib.rs` and the dependencies of [`Cargo.toml`](./Cargo.toml) to yours. The instruction files import `crate::dlmm_pro`, the module it generates from the IDL.
+3. Set your own program ID in `declare_id!`.
 
 Keep these properties when you change the code:
 
