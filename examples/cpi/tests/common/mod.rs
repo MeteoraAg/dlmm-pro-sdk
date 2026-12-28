@@ -120,7 +120,7 @@ impl Market {
             cpi_example::ID,
             format!("{example}/target/deploy/cpi_example.so"),
         )
-        .expect("run `cargo build-sbf` first");
+        .expect("run `cargo build-sbf --arch v3` first");
         for (program_id, path) in [
             (dlmm_pro::ID, "../../tests/fixtures/dlmm_pro.so"),
             (
