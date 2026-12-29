@@ -6,7 +6,9 @@ import {
 } from "@solana/kit";
 import {
   findExtraAccountMetaListPda,
+  getCreateAssociatedTokenIdempotentInstruction,
   getExtraAccountMetasEncoder,
+  getMintToInstruction,
   TOKEN_2022_PROGRAM_ADDRESS,
   type ExtraAccountMeta,
 } from "@solana-program/token-2022";
@@ -20,11 +22,15 @@ import {
   getExtraAccountMetasForTransferHook,
   liquidityBitmap,
   PoolExtension,
+  PositionDelegatePermission,
+  positionDelegatePermissionMask,
 } from "../src";
 import { U64_MAX } from "../src/math";
 import {
   accrueFees,
   addLiquidity,
+  approveNftDelegate,
+  associatedTokenAddress,
   createAccessRegistryOperator,
   createAndFundWallet,
   createDynamicConfig,
@@ -35,6 +41,7 @@ import {
   createTokenBadge,
   DEFAULT_TICK_RANGES,
   defaultDynamicPoolParameters,
+  getTokenAmount,
   initializeStaticPool,
   initializeSVM,
   lpAccounts,
@@ -248,6 +255,73 @@ describe("a pool of a mint with a hook that reads the owners of both token accou
       tickRanges,
       deposits: [{ positionIndex: 0, maxTokenX: 1_000_000n, maxTokenY: 0n }],
     });
+  });
+
+  it("deposits token Y that a delegate receives in the same transaction", async () => {
+    const { lpOwner, payer, tokenXMint, tokenYMint } = market;
+    const tickRanges = [{ tickLowerId: -128, tickUpperId: -64 }];
+    const opened = await openPosition(svm, client, {
+      pool,
+      owner: lpOwner.address,
+      payer,
+      tickRanges,
+    });
+    const delegate = await createAndFundWallet(svm);
+    await approveNftDelegate(svm, {
+      nftAccount: opened.nftAccount,
+      owner: lpOwner,
+      delegate: delegate.address,
+    });
+    const { instructions: permissionInstructions } =
+      await client.position.updatePositionDelegatePermission({
+        nftMint: opened.nftMint,
+        owner: lpOwner,
+        permission: positionDelegatePermissionMask([
+          PositionDelegatePermission.AddLiquidity,
+        ]),
+      });
+    await sendTransaction(svm, permissionInstructions, lpOwner);
+
+    const { instructions } = await client.position.addLiquidity({
+      pool,
+      nftMint: opened.nftMint,
+      owner: lpOwner.address,
+      signer: delegate,
+      tokenXMint,
+      tokenYMint,
+      tickRanges,
+      parameters: {
+        maxAmountX: 0n,
+        maxAmountY: 1_000_000n,
+        expectedLayoutVersion: null,
+        bitmap: liquidityBitmap([0]),
+        liquidities: [1_000_000n],
+      },
+    });
+    const token = await associatedTokenAddress(
+      tokenYMint,
+      delegate.address,
+      TOKEN_2022_PROGRAM_ADDRESS,
+    );
+    await sendTransaction(
+      svm,
+      [
+        getCreateAssociatedTokenIdempotentInstruction({
+          payer: delegate,
+          ata: token,
+          owner: delegate.address,
+          mint: tokenYMint,
+          tokenProgram: TOKEN_2022_PROGRAM_ADDRESS,
+        }),
+        getMintToInstruction(
+          { mint: tokenYMint, token, mintAuthority: payer, amount: 1_000_000n },
+          { programAddress: TOKEN_2022_PROGRAM_ADDRESS },
+        ),
+        ...instructions,
+      ],
+      delegate,
+    );
+    expect(getTokenAmount(svm, token)).toBeLessThan(1_000_000n);
   });
 
   it("removes liquidity", async () => {
