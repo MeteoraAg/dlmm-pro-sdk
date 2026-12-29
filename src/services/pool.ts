@@ -769,7 +769,7 @@ export class PoolService extends DlmmProProgram {
         userTokenX: receiverTokenX,
         userTokenY: receiverTokenY,
         authority: programAccounts.poolAuthority,
-        recipient: params.signer.address,
+        user: params.signer.address,
         deposit: false,
         programAddress: this.programAddress,
       });

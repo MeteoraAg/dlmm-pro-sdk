@@ -23,12 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Added `recipient` to `TransferHookLeg`, the owner of `destination`. `getExtraAccountMetasForTransferHook` needs it for a hook that reads the destination token account when the transaction creates that account.
+- Added `user` to `TransferHookLeg`, the owner of the user's token account. `getExtraAccountMetasForTransferHook` needs it for a hook that reads that account when the transaction creates it.
 
 ### Fixed
 
 - The builders pass the hook program of a mint whose transfer hook has no list of extra accounts. The transaction failed with `MissingRemainingAccountForTransferHook`.
-- The builders resolve a transfer hook that reads the destination token account when they create that account themselves. They threw "Invalid transfer hook seed".
+- The builders resolve a transfer hook that reads the token accounts of the transfer when they create one of them. They threw "Invalid transfer hook seed", for example in `compoundFees` and `syncPoolPrice` for a wallet that never held the token.
 - `addLiquidity`, `addLiquidityByWeight` and `addLiquidityImbalance` resolve no transfer hook for a side whose maximum is zero or `null`. They threw "Invalid transfer hook seed" when the hook reads the source token account and the wallet has none.
 - The builders create every associated token account that is not initialized yet. They missed some, and threw when the token was SOL.
 - The instructions of several builders can go in one transaction when the wallet has a wrapped SOL account. The first builder closed the account and the next one failed. If the account holds SOL, only the first builder can spend SOL, because each one counts that balance.

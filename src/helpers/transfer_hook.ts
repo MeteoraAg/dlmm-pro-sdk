@@ -1,14 +1,22 @@
 import {
   AccountRole,
   fetchEncodedAccount,
+  fetchEncodedAccounts,
   unwrapOption,
+  upgradeRoleToSigner,
   type Account,
   type AccountMeta,
   type Address,
+  type EncodedAccount,
+  type ReadonlyUint8Array,
 } from "@solana/kit";
 import {
+  AccountState,
+  deEscalateAccountMeta,
   findExtraAccountMetaListPda,
-  resolveExtraAccountMetasForExecute,
+  getExtraAccountMetasDecoder,
+  getTokenEncoder,
+  resolveExtraAccountMeta,
   TOKEN_2022_PROGRAM_ADDRESS,
   type Mint,
 } from "@solana-program/token-2022";
@@ -21,7 +29,11 @@ import {
 } from "./account_reads";
 import { deriveReserve } from "./pda";
 import { remainingAccountsFromHooks, type HookKey } from "./remaining_accounts";
-import { findAssociatedTokenAccount } from "./token";
+
+/** The Execute instruction of the transfer hook interface: its discriminator and a u64 amount of zero. */
+const EXECUTE_ZERO_AMOUNT_DATA = new Uint8Array([
+  105, 37, 101, 197, 75, 251, 102, 26, 0, 0, 0, 0, 0, 0, 0, 0,
+]);
 
 export type TransferHookLeg = {
   mint: Address;
@@ -29,10 +41,10 @@ export type TransferHookLeg = {
   destination: Address;
   authority: Address;
   /**
-   * The owner of `destination`. Needed for a hook that reads `destination` when
-   * the transaction creates it as an associated token account.
+   * The owner of the user's token account, which is `source` or `destination`.
+   * Needed for a hook that reads that account when the transaction creates it.
    */
-  recipient?: Address;
+  user?: Address;
 };
 
 /** Reserve PDAs and the X/Y legs of an instruction moving both tokens between the user and the reserves. */
@@ -44,8 +56,8 @@ export async function reserveTransferLegs(args: {
   userTokenY: Address;
   /** The user for deposits, the pool authority for withdrawals. */
   authority: Address;
-  /** The owner of the user token accounts, for withdrawals. */
-  recipient?: Address;
+  /** The owner of the user token accounts. */
+  user?: Address;
   deposit: boolean;
   programAddress?: Address;
 }): Promise<{
@@ -61,14 +73,14 @@ export async function reserveTransferLegs(args: {
   ]);
   const leg = (
     mint: Address,
-    user: Address,
+    userToken: Address,
     reserve: Address,
   ): TransferHookLeg => ({
     mint,
-    source: args.deposit ? user : reserve,
-    destination: args.deposit ? reserve : user,
+    source: args.deposit ? userToken : reserve,
+    destination: args.deposit ? reserve : userToken,
     authority: args.authority,
-    recipient: args.recipient,
+    user: args.user,
   });
   return {
     reserveX,
@@ -111,31 +123,86 @@ async function transferHookMetas(
     { programAddress: hook.programId },
   );
   const listAccount = await fetchEncodedAccount(rpc, list);
-  // The program needs the hook program even for a hook without a list. A list
-  // address that only received lamports is not a list yet.
+  // The program needs the hook program even for a hook without a list.
   if (!listAccount.exists || listAccount.data.length === 0) {
     return [{ address: hook.programId, role: AccountRole.READONLY }];
   }
-  // The resolver takes a recipient only for its associated token account.
-  const recipient =
-    leg.recipient &&
-    leg.destination ===
-      (await findAssociatedTokenAccount(
-        leg.mint,
-        leg.recipient,
-        TOKEN_2022_PROGRAM_ADDRESS,
-      ))
-      ? leg.recipient
-      : undefined;
-  return resolveExtraAccountMetasForExecute({
-    rpc,
-    transferHookProgramAddress: hook.programId,
-    source: leg.source,
-    mint: leg.mint,
-    destination: leg.destination,
-    owner: leg.authority,
-    recipient,
+  return resolveHookMetas(rpc, leg, hook.programId, listAccount);
+}
+
+/**
+ * `resolveExtraAccountMetasForExecute` of the token library, for a transfer whose
+ * source or destination can be new. The library covers only a new destination.
+ */
+async function resolveHookMetas(
+  rpc: DlmmProRpc,
+  leg: TransferHookLeg,
+  hookProgram: Address,
+  list: EncodedAccount,
+): Promise<AccountMeta[]> {
+  const accountData = new Map<Address, ReadonlyUint8Array>();
+  if (leg.user) {
+    for (const account of await fetchEncodedAccounts(rpc, [
+      leg.source,
+      leg.destination,
+    ])) {
+      accountData.set(
+        account.address,
+        account.exists && account.programAddress === TOKEN_2022_PROGRAM_ADDRESS
+          ? account.data
+          : newTokenAccountData(leg.mint, leg.user),
+      );
+    }
+  }
+
+  const executeMetas: AccountMeta<Address>[] = [
+    leg.source,
+    leg.mint,
+    leg.destination,
+    leg.authority,
+    list.address,
+  ].map((address) => ({ address, role: AccountRole.READONLY }));
+  const extraMetas: AccountMeta<Address>[] = [];
+  for (const extraMeta of getExtraAccountMetasDecoder().decode(list.data)) {
+    const previousMetas = [...executeMetas, ...extraMetas];
+    const { address, isSigner, isWritable } = await resolveExtraAccountMeta(
+      extraMeta,
+      previousMetas.map((meta) => meta.address),
+      EXECUTE_ZERO_AMOUNT_DATA,
+      hookProgram,
+      rpc,
+      accountData,
+    );
+    const role = isWritable ? AccountRole.WRITABLE : AccountRole.READONLY;
+    extraMetas.push(
+      deEscalateAccountMeta(
+        { address, role: isSigner ? upgradeRoleToSigner(role) : role },
+        previousMetas,
+      ),
+    );
+  }
+  return [
+    ...extraMetas,
+    { address: hookProgram, role: AccountRole.READONLY },
+    { address: list.address, role: AccountRole.READONLY },
+  ];
+}
+
+/** The base fields of a token account right after its creation. */
+function newTokenAccountData(
+  mint: Address,
+  owner: Address,
+): ReadonlyUint8Array {
+  return getTokenEncoder().encode({
+    mint,
+    owner,
     amount: 0n,
+    delegate: null,
+    state: AccountState.Initialized,
+    isNative: null,
+    delegatedAmount: 0n,
+    closeAuthority: null,
+    extensions: null,
   });
 }
 

@@ -23,6 +23,7 @@ import {
 } from "../src";
 import { U64_MAX } from "../src/math";
 import {
+  accrueFees,
   addLiquidity,
   createAccessRegistryOperator,
   createAndFundWallet,
@@ -116,8 +117,7 @@ describe("transfer hook metas", () => {
       source: payer.address,
       destination: payer.address,
       authority: payer.address,
-      // Its associated token account is not the destination.
-      recipient: payer.address,
+      user: payer.address,
     });
     expect(metas.map((meta) => meta.address)).toEqual([
       extraAccount,
@@ -277,25 +277,47 @@ describe("a pool of a mint with a hook that reads the owners of both token accou
     await sendTransaction(svm, instructions, market.swapper);
   });
 
-  it("syncs the price of an empty pool with the hook token as token X", async () => {
-    const mirrored = await initializeStaticPool(
+  it("compounds the fees of both tokens", async () => {
+    const swapperTokenY = await mintSplTokenTo(
       svm,
-      client,
-      {
-        ...market,
-        tokenXMint: market.tokenYMint,
-        tokenYMint: market.tokenXMint,
-      },
-      { tokenBadgeX: tokenBadge },
+      market.payer,
+      market.tokenYMint,
+      market.swapper.address,
+      TOKEN_2022_PROGRAM_ADDRESS,
     );
-    const user = await createAndFundWallet(svm);
-    const { instructions } = await client.pool.syncPoolPrice({
-      pool: mirrored,
-      user,
-      tickId: 300,
+    await accrueFees(svm, client, { ...market, swapperTokenY }, pool);
+
+    const { instructions, claimable } = await client.position.compoundFees({
+      ...lpAccounts(market, pool, nftMint),
+      index: 0,
     });
-    await sendTransaction(svm, instructions, user);
+    expect(claimable.feeX).toBeGreaterThan(0n);
+    expect(claimable.feeY).toBeGreaterThan(0n);
+    await sendTransaction(svm, instructions, market.lpOwner);
   });
+
+  it.each([300, -300])(
+    "syncs the price of an empty pool with the hook token as token X to tick %i",
+    async (tickId) => {
+      const mirrored = await initializeStaticPool(
+        svm,
+        client,
+        {
+          ...market,
+          tokenXMint: market.tokenYMint,
+          tokenYMint: market.tokenXMint,
+        },
+        { tokenBadgeX: tokenBadge },
+      );
+      const user = await createAndFundWallet(svm);
+      const { instructions } = await client.pool.syncPoolPrice({
+        pool: mirrored,
+        user,
+        tickId,
+      });
+      await sendTransaction(svm, instructions, user);
+    },
+  );
 
   it("claims the partner fee", async () => {
     const { instructions } = await client.pool.claimPartnerFee({

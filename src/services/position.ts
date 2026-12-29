@@ -1084,7 +1084,7 @@ export class PositionService extends DlmmProProgram {
         authority: deposit
           ? params.signer.address
           : programAccounts.poolAuthority,
-        recipient: deposit ? undefined : params.owner,
+        user: params.owner,
         deposit,
         programAddress: this.programAddress,
       });

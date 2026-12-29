@@ -71,7 +71,7 @@ describe("native SOL as token Y", () => {
     await sendTransaction(svm, instructions, market.payer);
   }
 
-  it("creates token accounts at addresses that only hold lamports", async () => {
+  it("creates token accounts that are not initialized yet", async () => {
     const user = await createAndFundWallet(svm);
     for (const mint of [market.tokenXMint, NATIVE_MINT]) {
       svm.airdrop(

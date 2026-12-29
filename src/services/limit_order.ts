@@ -278,6 +278,7 @@ export class LimitOrderService extends DlmmProProgram {
           source: params.userToken,
           destination: reserve,
           authority: params.owner.address,
+          user: params.owner.address,
         },
       },
     });
@@ -407,7 +408,7 @@ export class LimitOrderService extends DlmmProProgram {
         userTokenX,
         userTokenY,
         authority: programAccounts.poolAuthority,
-        recipient: params.owner,
+        user: params.owner,
         deposit: false,
         programAddress: this.programAddress,
       });

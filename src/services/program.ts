@@ -162,7 +162,7 @@ export class DlmmProProgram {
     const postInstructions: Instruction[] = [];
     for (const [index, token] of atas.entries()) {
       const account = ataAccounts[index];
-      // An address that only received lamports is not a token account yet.
+      // An account of another program is not a token account yet.
       const isCreated =
         account.exists && account.programAddress === token.tokenProgram;
       // A builder earlier in the same transaction may have closed wrapped SOL.
@@ -300,7 +300,7 @@ export class DlmmProProgram {
               source: xIsInput ? userTokenIn : reserveX,
               destination: xIsInput ? reserveX : userTokenOut,
               authority: xIsInput ? user : poolAuthority,
-              recipient: xIsInput ? undefined : user,
+              user,
             },
           },
           transferHookY: {
@@ -310,7 +310,7 @@ export class DlmmProProgram {
               source: xIsInput ? reserveY : userTokenIn,
               destination: xIsInput ? userTokenOut : reserveY,
               authority: xIsInput ? poolAuthority : user,
-              recipient: xIsInput ? user : undefined,
+              user,
             },
           },
           transferHookReferral: params.referralHook ?? {},

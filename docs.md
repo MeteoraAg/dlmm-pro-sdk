@@ -4460,7 +4460,7 @@ type TransferHookLeg = {
   source: Address; // Source token account
   destination: Address; // Destination token account
   authority: Address; // Transfer authority: the user, or derivePoolAuthority() for a transfer out of the pool
-  recipient?: Address; // Owner of destination; needed when the transaction creates that associated token account
+  user?: Address; // Owner of the user's token account; needed when the transaction creates that account
 };
 ```
 
