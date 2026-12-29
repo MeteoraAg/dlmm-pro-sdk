@@ -1,11 +1,15 @@
 import {
+  AccountRole,
+  fetchEncodedAccount,
   unwrapOption,
   type Account,
   type AccountMeta,
   type Address,
 } from "@solana/kit";
 import {
+  findExtraAccountMetaListPda,
   resolveExtraAccountMetasForExecute,
+  TOKEN_2022_PROGRAM_ADDRESS,
   type Mint,
 } from "@solana-program/token-2022";
 import { DEFAULT_ADDRESS } from "../constants";
@@ -17,12 +21,18 @@ import {
 } from "./account_reads";
 import { deriveReserve } from "./pda";
 import { remainingAccountsFromHooks, type HookKey } from "./remaining_accounts";
+import { findAssociatedTokenAccount } from "./token";
 
 export type TransferHookLeg = {
   mint: Address;
   source: Address;
   destination: Address;
   authority: Address;
+  /**
+   * The owner of `destination`, so a hook that reads it resolves before the
+   * transaction creates that associated token account.
+   */
+  recipient?: Address;
 };
 
 /** Reserve PDAs and the X/Y legs of an instruction moving both tokens between the user and the reserves. */
@@ -34,6 +44,8 @@ export async function reserveTransferLegs(args: {
   userTokenY: Address;
   /** The user for deposits, the pool authority for withdrawals. */
   authority: Address;
+  /** The owner of the user token accounts, for withdrawals. */
+  recipient?: Address;
   deposit: boolean;
   programAddress?: Address;
 }): Promise<{
@@ -56,6 +68,7 @@ export async function reserveTransferLegs(args: {
     source: args.deposit ? user : reserve,
     destination: args.deposit ? reserve : user,
     authority: args.authority,
+    recipient: args.recipient,
   });
   return {
     reserveX,
@@ -93,6 +106,27 @@ async function transferHookMetas(
   if (!hook || hook.programId === DEFAULT_ADDRESS) {
     return [];
   }
+  const [list] = await findExtraAccountMetaListPda(
+    { mint: leg.mint },
+    { programAddress: hook.programId },
+  );
+  const listAccount = await fetchEncodedAccount(rpc, list);
+  // The program needs the hook program even for a hook without a list. A list
+  // address that only received lamports is not a list yet.
+  if (!listAccount.exists || listAccount.data.length === 0) {
+    return [{ address: hook.programId, role: AccountRole.READONLY }];
+  }
+  // The resolver takes a recipient only for its associated token account.
+  const recipient =
+    leg.recipient &&
+    leg.destination ===
+      (await findAssociatedTokenAccount(
+        leg.mint,
+        leg.recipient,
+        TOKEN_2022_PROGRAM_ADDRESS,
+      ))
+      ? leg.recipient
+      : undefined;
   return resolveExtraAccountMetasForExecute({
     rpc,
     transferHookProgramAddress: hook.programId,
@@ -100,6 +134,7 @@ async function transferHookMetas(
     mint: leg.mint,
     destination: leg.destination,
     owner: leg.authority,
+    recipient,
     amount: 0n,
   });
 }

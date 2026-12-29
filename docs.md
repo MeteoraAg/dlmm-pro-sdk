@@ -1452,10 +1452,9 @@ await send(instructions, owner);
 **Notes**
 
 - `ExceededSlippage` and delegate rules as for `addLiquidity`.
-- Throws `LiquidityIsZero` for a zero multiplier or weight,
-  `InvalidParameters` when the weight count differs from the selected slot
-  count, and `LiquidityIsTooHigh` when `multiplier * weight` exceeds
-  `i128::MAX`.
+- Throws `LiquidityIsZero` for a zero multiplier, `InvalidParameters` for a
+  zero weight or when the weight count differs from the selected slot count,
+  and `LiquidityIsTooHigh` when `multiplier * weight` exceeds `i128::MAX`.
 
 ---
 
@@ -2964,7 +2963,7 @@ const { pool: poolState, positions } =
 
 ### fetchTickArraysWithTicks
 
-Fetches several tick arrays in one RPC call.
+Fetches several tick arrays, up to 100 in each RPC call.
 
 **Function**
 
@@ -4459,6 +4458,7 @@ type TransferHookLeg = {
   source: Address; // Source token account
   destination: Address; // Destination token account
   authority: Address; // Transfer authority: the user, or derivePoolAuthority() for a transfer out of the pool
+  recipient?: Address; // Owner of destination; needed when the transaction creates that associated token account
 };
 ```
 

@@ -162,7 +162,11 @@ export class DlmmProProgram {
     const postInstructions: Instruction[] = [];
     for (const [index, token] of atas.entries()) {
       const account = ataAccounts[index];
-      if (!account.exists) {
+      // An address that only received lamports is not a token account yet.
+      const isCreated =
+        account.exists && account.programAddress === token.tokenProgram;
+      // A builder earlier in the same transaction may have closed wrapped SOL.
+      if (!isCreated || isNativeSol(token.mint)) {
         preInstructions.push(
           getCreateAssociatedTokenIdempotentInstruction({
             payer: params.payer,
@@ -176,7 +180,7 @@ export class DlmmProProgram {
       if (!isNativeSol(token.mint) || !ownerSigner) {
         continue;
       }
-      const balance = account.exists
+      const balance = isCreated
         ? getTokenDecoder().decode(account.data).amount
         : 0n;
       const wanted = token.wrapAmount ?? 0n;
@@ -296,6 +300,7 @@ export class DlmmProProgram {
               source: xIsInput ? userTokenIn : reserveX,
               destination: xIsInput ? reserveX : userTokenOut,
               authority: xIsInput ? user : poolAuthority,
+              recipient: xIsInput ? undefined : user,
             },
           },
           transferHookY: {
@@ -305,6 +310,7 @@ export class DlmmProProgram {
               source: xIsInput ? reserveY : userTokenIn,
               destination: xIsInput ? userTokenOut : reserveY,
               authority: xIsInput ? poolAuthority : user,
+              recipient: xIsInput ? user : undefined,
             },
           },
           transferHookReferral: params.referralHook ?? {},

@@ -1,17 +1,85 @@
-import { generateKeyPairSigner, lamports } from "@solana/kit";
+import {
+  AccountRole,
+  generateKeyPairSigner,
+  lamports,
+  type Address,
+} from "@solana/kit";
 import {
   findExtraAccountMetaListPda,
   getExtraAccountMetasEncoder,
+  TOKEN_2022_PROGRAM_ADDRESS,
+  type ExtraAccountMeta,
 } from "@solana-program/token-2022";
-import { describe, expect, it } from "vitest";
-import { getExtraAccountMetasForTransferHook } from "../src";
+import type { LiteSVM } from "litesvm";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
+  AccessRegistryOperatorPermission,
+  DEFAULT_ADDRESS,
+  DlmmProClient,
+  encodePoolExtensions,
+  getExtraAccountMetasForTransferHook,
+  liquidityBitmap,
+  PoolExtension,
+} from "../src";
+import { U64_MAX } from "../src/math";
+import {
+  createAccessRegistryOperator,
   createAndFundWallet,
+  createDynamicConfig,
+  createFundedMarket,
   createSvmRpc,
   createToken,
   createToken2022Mint,
+  createTokenBadge,
+  DEFAULT_TICK_RANGES,
+  defaultDynamicPoolParameters,
+  initializeStaticPool,
   initializeSVM,
+  lpAccounts,
+  mintSplTokenTo,
+  nextConfigIndex,
+  removeLiquidity,
+  seedPoolLiquidity,
+  sendTransaction,
+  SQRT_PRICE_ONE,
+  warpToTime,
+  type Market,
 } from "./helpers";
+
+// A builtin that accepts any instruction, so it can stand in for a hook program.
+const HOOK_PROGRAM = "ComputeBudget111111111111111111111111111111" as Address;
+// sha256("spl-transfer-hook-interface:execute")[..8]
+const EXECUTE_DISCRIMINATOR = [105, 37, 101, 197, 75, 251, 102, 26];
+
+/** Lists one extra account for the hook of `mint`. */
+async function setExtraAccountMetaList(
+  svm: LiteSVM,
+  mint: Address,
+  hookProgram: Address,
+  config: ExtraAccountMeta["config"],
+): Promise<Address> {
+  const [address] = await findExtraAccountMetaListPda(
+    { mint },
+    { programAddress: hookProgram },
+  );
+  // A u32 count and one meta, after the u64 discriminator and u32 length.
+  const data = new Uint8Array(
+    getExtraAccountMetasEncoder().encode([
+      { config, isSigner: false, isWritable: false },
+    ]),
+  );
+  data.set(EXECUTE_DISCRIMINATOR);
+  new DataView(data.buffer).setUint32(8, data.length - (8 + 4), true);
+  svm.setAccount({
+    address,
+    data,
+    executable: false,
+    lamports: lamports(svm.minimumBalanceForRentExemption(BigInt(data.length))),
+    programAddress: hookProgram,
+    space: BigInt(data.length),
+  });
+  return address;
+}
 
 describe("transfer hook metas", () => {
   it("returns no metas for a mint without a hook", async () => {
@@ -36,30 +104,9 @@ describe("transfer hook metas", () => {
       { type: "TransferHook", programAddress: hookProgram },
     ]);
     const extraAccount = (await generateKeyPairSigner()).address;
-    const [validation] = await findExtraAccountMetaListPda(
-      { mint },
-      { programAddress: hookProgram },
-    );
-    // A u32 count and one meta, after the u64 discriminator and u32 length.
-    const data = new Uint8Array(
-      getExtraAccountMetasEncoder().encode([
-        {
-          config: { __kind: "Literal", address: extraAccount },
-          isSigner: false,
-          isWritable: false,
-        },
-      ]),
-    );
-    new DataView(data.buffer).setUint32(8, data.length - (8 + 4), true);
-    svm.setAccount({
-      address: validation,
-      data,
-      executable: false,
-      lamports: lamports(
-        svm.minimumBalanceForRentExemption(BigInt(data.length)),
-      ),
-      programAddress: hookProgram,
-      space: BigInt(data.length),
+    const validation = await setExtraAccountMetaList(svm, mint, hookProgram, {
+      __kind: "Literal",
+      address: extraAccount,
     });
 
     const metas = await getExtraAccountMetasForTransferHook(rpc, {
@@ -67,11 +114,271 @@ describe("transfer hook metas", () => {
       source: payer.address,
       destination: payer.address,
       authority: payer.address,
+      // Its associated token account is not the destination.
+      recipient: payer.address,
     });
     expect(metas.map((meta) => meta.address)).toEqual([
       extraAccount,
       hookProgram,
       validation,
     ]);
+  });
+
+  it("returns the hook program for a hook without a list of extra accounts", async () => {
+    const svm = initializeSVM();
+    const rpc = createSvmRpc(svm);
+    const payer = await createAndFundWallet(svm);
+    const hookProgram = (await generateKeyPairSigner()).address;
+    const mint = await createToken2022Mint(svm, payer, [
+      { type: "TransferHook", programAddress: hookProgram },
+    ]);
+    const [list] = await findExtraAccountMetaListPda(
+      { mint },
+      { programAddress: hookProgram },
+    );
+    const leg = {
+      mint,
+      source: payer.address,
+      destination: payer.address,
+      authority: payer.address,
+    };
+    const expected = [{ address: hookProgram, role: AccountRole.READONLY }];
+
+    expect(await getExtraAccountMetasForTransferHook(rpc, leg)).toEqual(
+      expected,
+    );
+    svm.airdrop(list, lamports(1_000_000n));
+    expect(await getExtraAccountMetasForTransferHook(rpc, leg)).toEqual(
+      expected,
+    );
+  });
+});
+
+describe("a pool of a mint with a hook that reads the owner of the destination", () => {
+  const svm = initializeSVM();
+  const client = new DlmmProClient(createSvmRpc(svm));
+
+  let market: Market;
+  let pool: Address;
+  let nftMint: Address;
+  let tokenBadge: Address;
+
+  beforeAll(async () => {
+    warpToTime(svm, 1n);
+    market = await createFundedMarket({ svm });
+    const hookMint = await createToken2022Mint(svm, market.payer, [
+      { type: "TransferHook", programAddress: HOOK_PROGRAM },
+    ]);
+    await setExtraAccountMetaList(svm, hookMint, HOOK_PROGRAM, {
+      __kind: "ProgramPda",
+      seeds: [
+        // The owner of the token account at index 2, the destination.
+        { __kind: "AccountData", accountIndex: 2, dataIndex: 32, length: 32 },
+      ],
+    });
+    const lpTokenY = await mintSplTokenTo(
+      svm,
+      market.payer,
+      hookMint,
+      market.lpOwner.address,
+      TOKEN_2022_PROGRAM_ADDRESS,
+    );
+    market = { ...market, tokenYMint: hookMint, lpTokenY };
+
+    await createAccessRegistryOperator(
+      svm,
+      market.admin,
+      market.operator.address,
+      [AccessRegistryOperatorPermission.CreateTokenBadge],
+    );
+    tokenBadge = await createTokenBadge(svm, {
+      tokenMint: hookMint,
+      signer: market.operator,
+      payer: market.payer,
+    });
+    const created = await client.pool.initializePoolWithDynamicConfig({
+      config: await createDynamicConfig(
+        svm,
+        market.operator,
+        market.payer,
+        nextConfigIndex(),
+        market.creator.address,
+      ),
+      poolCreatorAuthority: market.creator,
+      tokenXMint: market.tokenXMint,
+      tokenYMint: hookMint,
+      creator: market.creator.address,
+      payer: market.payer,
+      parameters: {
+        ...defaultDynamicPoolParameters(SQRT_PRICE_ONE),
+        extensions: encodePoolExtensions([PoolExtension.LiquidityMining]),
+      },
+      tokenBadgeY: tokenBadge,
+    });
+    await sendTransaction(svm, created.instructions, market.payer);
+    pool = created.pool;
+    ({ nftMint } = await seedPoolLiquidity(svm, client, market, pool));
+  });
+
+  // Removes the only account of the hook token in a wallet that receives it.
+  beforeEach(() => {
+    svm.setAccount({
+      address: market.lpTokenY,
+      data: new Uint8Array(),
+      executable: false,
+      lamports: lamports(0n),
+      programAddress: DEFAULT_ADDRESS,
+      space: 0n,
+    });
+  });
+
+  it("removes liquidity", async () => {
+    await removeLiquidity(svm, client, {
+      ...lpAccounts(market, pool, nftMint),
+      tickRanges: DEFAULT_TICK_RANGES,
+      withdrawals: [{ positionIndex: 0, liquidity: 1_000_000_000n }],
+    });
+  });
+
+  it("swaps to token Y", async () => {
+    const inputAmount = 1_000_000n;
+    const { tickArrays } = await client.pool.quoteExactIn({
+      pool,
+      inputAmount,
+      swapForY: true,
+    });
+    const { instructions } = await client.pool.swap({
+      pool,
+      tokenXMint: market.tokenXMint,
+      tokenYMint: market.tokenYMint,
+      user: market.swapper,
+      swapForY: true,
+      parameters: { inputAmount, minimumOutputAmount: 1n },
+      tickArrays,
+    });
+    await sendTransaction(svm, instructions, market.swapper);
+  });
+
+  it("syncs the price of an empty pool with the hook token as token X", async () => {
+    const mirrored = await initializeStaticPool(
+      svm,
+      client,
+      {
+        ...market,
+        tokenXMint: market.tokenYMint,
+        tokenYMint: market.tokenXMint,
+      },
+      { tokenBadgeX: tokenBadge },
+    );
+    const user = await createAndFundWallet(svm);
+    const { instructions } = await client.pool.syncPoolPrice({
+      pool: mirrored,
+      user,
+      tickId: 300,
+    });
+    await sendTransaction(svm, instructions, user);
+  });
+
+  it("claims the partner fee", async () => {
+    const { instructions } = await client.pool.claimPartnerFee({
+      pool,
+      tokenXMint: market.tokenXMint,
+      tokenYMint: market.tokenYMint,
+      signer: market.creator,
+      maxAmountX: U64_MAX,
+      maxAmountY: U64_MAX,
+    });
+    await sendTransaction(svm, instructions, market.creator);
+  });
+
+  it("cancels a limit order", async () => {
+    const orderNftMint = await generateKeyPairSigner();
+    const { instructions: openInstructions } =
+      await client.limitOrder.openLimitOrder({
+        pool,
+        nftMint: orderNftMint,
+        owner: market.lpOwner,
+        payer: market.payer,
+        tokenMint: market.tokenXMint,
+        parameters: {
+          isAskSide: true,
+          relativeTick: null,
+          maxAmount: 1_000n,
+          ticks: [{ id: 5, amount: 1_000n }],
+        },
+      });
+    await sendTransaction(svm, openInstructions, market.payer);
+
+    const { instructions } = await client.limitOrder.cancelLimitOrder(
+      lpAccounts(market, pool, orderNftMint.address),
+    );
+    await sendTransaction(svm, instructions, market.lpOwner);
+  });
+
+  it("claims a reward, and withdraws ineligible rewards", async () => {
+    const {
+      creator,
+      payer,
+      lpOwner,
+      operator: authority,
+      tokenYMint: rewardMint,
+    } = market;
+    const { instructions: initInstructions } =
+      await client.reward.initializeReward({
+        pool,
+        rewardMint,
+        rewardAuthority: authority.address,
+        creator,
+        payer,
+        tokenBadge,
+      });
+    await sendTransaction(svm, initInstructions, payer);
+    await mintSplTokenTo(
+      svm,
+      payer,
+      rewardMint,
+      payer.address,
+      TOKEN_2022_PROGRAM_ADDRESS,
+    );
+    const endTime = 86_500n;
+    const { instructions: emitInstructions } =
+      await client.reward.setRewardEmission({
+        pool,
+        rewardMint,
+        funder: payer,
+        authority,
+        parameters: {
+          index: 0,
+          openTime: 10n,
+          endTime,
+          emissionPerSecond: 1n << 64n,
+          maxAmount: endTime,
+        },
+      });
+    await sendTransaction(svm, emitInstructions, payer);
+    warpToTime(svm, endTime);
+
+    const { instructions: claimInstructions } = await client.reward.claimReward(
+      {
+        pool,
+        nftMint,
+        owner: lpOwner.address,
+        signer: lpOwner,
+        rewardMint,
+        rewardIndex: 0,
+        bitmap: liquidityBitmap([0]),
+        tickRanges: DEFAULT_TICK_RANGES,
+      },
+    );
+    await sendTransaction(svm, claimInstructions, lpOwner);
+
+    const { instructions: withdrawInstructions } =
+      await client.reward.withdrawIneligibleRewards({
+        pool,
+        rewardMint,
+        authority,
+        rewardIndex: 0,
+      });
+    await sendTransaction(svm, withdrawInstructions, authority);
   });
 });

@@ -19,6 +19,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## @meteora-ag/dlmm-pro-sdk [0.3.2] - [PR #41](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/41)
+
+### Added
+
+- Added `recipient` to `TransferHookLeg`, the owner of `destination`. `getExtraAccountMetasForTransferHook` needs it for a hook that reads the destination token account when the transaction creates that account.
+
+### Fixed
+
+- The builders pass the hook program of a mint whose transfer hook has no list of extra accounts. The transaction failed with `MissingRemainingAccountForTransferHook`, and the builders threw when the address of the list held lamports.
+- The builders resolve a transfer hook that reads the destination token account when they create that account themselves. They threw "Invalid transfer hook seed".
+- The builders create an associated token account at an address that already holds lamports. They left the account out, and threw when the token was SOL.
+- The instructions of several builders can go in one transaction when the wallet has a wrapped SOL account. The first builder closed the account and the next one failed. If the account holds SOL, only the first builder can spend SOL, because each one counts that balance.
+- `openLimitOrder` wraps the sum of the tick amounts for an order in SOL, not `maxAmount`, so an order with a higher `maxAmount` no longer needs that much SOL in the wallet.
+- `fetchTickArraysWithTicks` takes more than 100 tick arrays. The RPC rejected the request.
+
 ## @meteora-ag/dlmm-pro-sdk [0.3.1] - [PR #34](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/34)
 
 ### Fixed
