@@ -23,6 +23,7 @@ import {
 } from "../src";
 import { U64_MAX } from "../src/math";
 import {
+  addLiquidity,
   createAccessRegistryOperator,
   createAndFundWallet,
   createDynamicConfig,
@@ -38,6 +39,7 @@ import {
   lpAccounts,
   mintSplTokenTo,
   nextConfigIndex,
+  openPosition,
   removeLiquidity,
   seedPoolLiquidity,
   sendTransaction,
@@ -154,7 +156,7 @@ describe("transfer hook metas", () => {
   });
 });
 
-describe("a pool of a mint with a hook that reads the owner of the destination", () => {
+describe("a pool of a mint with a hook that reads the owners of both token accounts", () => {
   const svm = initializeSVM();
   const client = new DlmmProClient(createSvmRpc(svm));
 
@@ -172,7 +174,8 @@ describe("a pool of a mint with a hook that reads the owner of the destination",
     await setExtraAccountMetaList(svm, hookMint, HOOK_PROGRAM, {
       __kind: "ProgramPda",
       seeds: [
-        // The owner of the token account at index 2, the destination.
+        // The owners of the token accounts at index 0, the source, and 2, the destination.
+        { __kind: "AccountData", accountIndex: 0, dataIndex: 32, length: 32 },
         { __kind: "AccountData", accountIndex: 2, dataIndex: 32, length: 32 },
       ],
     });
@@ -220,7 +223,7 @@ describe("a pool of a mint with a hook that reads the owner of the destination",
     ({ nftMint } = await seedPoolLiquidity(svm, client, market, pool));
   });
 
-  // Removes the only account of the hook token in a wallet that receives it.
+  // The LP starts each test without an account of the hook token.
   beforeEach(() => {
     svm.setAccount({
       address: market.lpTokenY,
@@ -229,6 +232,21 @@ describe("a pool of a mint with a hook that reads the owner of the destination",
       lamports: lamports(0n),
       programAddress: DEFAULT_ADDRESS,
       space: 0n,
+    });
+  });
+
+  it("deposits only token X", async () => {
+    const tickRanges = [{ tickLowerId: 64, tickUpperId: 128 }];
+    const { nftMint: position } = await openPosition(svm, client, {
+      pool,
+      owner: market.lpOwner.address,
+      payer: market.payer,
+      tickRanges,
+    });
+    await addLiquidity(svm, client, {
+      ...lpAccounts(market, pool, position),
+      tickRanges,
+      deposits: [{ positionIndex: 0, maxTokenX: 1_000_000n, maxTokenY: 0n }],
     });
   });
 

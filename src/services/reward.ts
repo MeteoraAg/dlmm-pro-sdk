@@ -17,10 +17,11 @@ import {
 import { positionIndexesFromBitmap } from "../helpers/liquidity";
 import { derivePosition, deriveRewardVault } from "../helpers/pda";
 import { withRemainingAccounts } from "../helpers/remaining_accounts";
+import { calculateRewardAmount } from "../helpers/reward";
 import { findNftAccount } from "../helpers/token";
 import { resolveInstructionHooks } from "../helpers/transfer_hook";
 import { assertU64, assertU128 } from "../helpers/validation";
-import type { NullableOptions } from "../types";
+import { Rounding, type NullableOptions } from "../types";
 import { DlmmProProgram } from "./program";
 
 export class RewardService extends DlmmProProgram {
@@ -105,12 +106,22 @@ export class RewardService extends DlmmProProgram {
       this.tokenProgramFor(params.rewardMint, params.tokenProgram),
       this.programAccounts(),
     ]);
+    const { openTime, endTime, emissionPerSecond, maxAmount } =
+      params.parameters;
     const tokens = [
       {
         mint: params.rewardMint,
         tokenProgram,
         account: params.funderTokenAccount,
-        wrapAmount: params.parameters.maxAmount,
+        // Without an open time the emission starts when the transaction lands, so its amount is not known yet.
+        wrapAmount:
+          openTime === null
+            ? maxAmount
+            : calculateRewardAmount(
+                endTime - openTime,
+                emissionPerSecond,
+                Rounding.Up,
+              ),
       },
     ];
     const [funderTokenAccount] = await this.resolveTokenAccounts(

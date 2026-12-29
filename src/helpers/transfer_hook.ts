@@ -29,8 +29,8 @@ export type TransferHookLeg = {
   destination: Address;
   authority: Address;
   /**
-   * The owner of `destination`, so a hook that reads it resolves before the
-   * transaction creates that associated token account.
+   * The owner of `destination`. Needed for a hook that reads `destination` when
+   * the transaction creates it as an associated token account.
    */
   recipient?: Address;
 };

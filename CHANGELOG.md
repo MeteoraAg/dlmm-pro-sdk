@@ -29,9 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The builders pass the hook program of a mint whose transfer hook has no list of extra accounts. The transaction failed with `MissingRemainingAccountForTransferHook`.
 - The builders resolve a transfer hook that reads the destination token account when they create that account themselves. They threw "Invalid transfer hook seed".
+- `addLiquidity`, `addLiquidityByWeight` and `addLiquidityImbalance` resolve no transfer hook for a side whose maximum is zero or `null`. They threw "Invalid transfer hook seed" when the hook reads the source token account and the wallet has none.
 - The builders create every associated token account that is not initialized yet. They missed some, and threw when the token was SOL.
 - The instructions of several builders can go in one transaction when the wallet has a wrapped SOL account. The first builder closed the account and the next one failed. If the account holds SOL, only the first builder can spend SOL, because each one counts that balance.
-- `openLimitOrder` wraps the sum of the tick amounts for an order in SOL, not `maxAmount`, so an order with a higher `maxAmount` no longer needs that much SOL in the wallet.
+- `openLimitOrder` wraps the sum of the tick amounts for an order in SOL, and `setRewardEmission` with an `openTime` wraps the cost of the emission. They wrapped `maxAmount`, so a higher `maxAmount` needed that much SOL in the wallet.
 - `fetchTickArraysWithTicks` takes more than 100 tick arrays. The RPC rejected the request.
 
 ## @meteora-ag/dlmm-pro-sdk [0.3.1] - [PR #34](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/34)

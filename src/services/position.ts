@@ -375,7 +375,11 @@ export class PositionService extends DlmmProProgram {
     );
     const [tokens, tokenAccounts] = await Promise.all([
       this.userTokens(params, pool, params.signer.address, params.parameters),
-      this.tokenAccounts({ ...params, ...accounts }, "deposit", pool),
+      this.tokenAccounts(
+        { ...params, ...accounts, ...this.depositHooks(params) },
+        "deposit",
+        pool,
+      ),
     ]);
     const ctx = await this.liquidityAccounts(params, pool, tokenAccounts);
     const instruction = getAddLiquidityInstruction(
@@ -409,7 +413,11 @@ export class PositionService extends DlmmProProgram {
     );
     const [tokens, tokenAccounts] = await Promise.all([
       this.userTokens(params, pool, params.signer.address, params.parameters),
-      this.tokenAccounts({ ...params, ...accounts }, "deposit", pool),
+      this.tokenAccounts(
+        { ...params, ...accounts, ...this.depositHooks(params) },
+        "deposit",
+        pool,
+      ),
     ]);
     const ctx = await this.liquidityAccounts(params, pool, tokenAccounts);
     const instruction = getAddLiquidityByWeightInstruction(
@@ -443,7 +451,11 @@ export class PositionService extends DlmmProProgram {
     );
     const [tokens, tokenAccounts] = await Promise.all([
       this.userTokens(params, pool, params.signer.address, params.parameters),
-      this.tokenAccounts({ ...params, ...accounts }, "deposit", pool),
+      this.tokenAccounts(
+        { ...params, ...accounts, ...this.depositHooks(params) },
+        "deposit",
+        pool,
+      ),
     ]);
     const ctx = await this.liquidityAccounts(params, pool, tokenAccounts);
     const instruction = getAddLiquidityImbalanceInstruction(
@@ -1030,6 +1042,19 @@ export class PositionService extends DlmmProProgram {
       { programAddress: this.programAddress },
     );
     return [refresh, withRemainingAccounts(claim, ctx.hooks.remainingAccounts)];
+  }
+
+  /** The hook accounts passed by the caller, and none for a side whose cap is zero or null, which transfers nothing. */
+  private depositHooks(params: {
+    parameters: { maxAmountX: bigint | null; maxAmountY: bigint | null };
+    transferHookX?: AccountMeta[];
+    transferHookY?: AccountMeta[];
+  }) {
+    const { maxAmountX, maxAmountY } = params.parameters;
+    return {
+      transferHookX: maxAmountX ? params.transferHookX : [],
+      transferHookY: maxAmountY ? params.transferHookY : [],
+    };
   }
 
   /** Accounts and hook metas of an instruction moving X and Y between the user and the reserves. */
