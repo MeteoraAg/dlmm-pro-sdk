@@ -340,6 +340,45 @@ describe("fee compounding", () => {
     );
   });
 
+  it("bounds the deposit by the pool price unless the caller lifts the bound", async () => {
+    const pool = await initializeStaticPool(svm, client, market);
+    const opened = await openFundedPosition(svm, client, market, pool, [
+      RANGE_A,
+    ]);
+    await accrueFees(svm, client, market, pool);
+
+    const compound = { ...lpAccounts(market, pool, opened.nftMint), index: 0 };
+    const { sqrtPrice } = await client.state.fetchPool(pool);
+    const { instructions, parameters } =
+      await client.position.compoundFees(compound);
+    expect(parameters.slippage).toEqual({
+      sqrtPriceSlippage: {
+        minSqrtPrice: (sqrtPrice * 99n) / 100n,
+        maxSqrtPrice: (sqrtPrice * 101n) / 100n,
+      },
+      minLiquidity: null,
+    });
+    const unbounded = await client.position.compoundFees({
+      ...compound,
+      slippage: { sqrtPriceSlippage: null, minLiquidity: null },
+    });
+
+    await openFundedPosition(svm, client, market, pool, [
+      { tickLowerId: -640, tickUpperId: -64 },
+    ]);
+    await pushPrice(svm, client, market, pool, "down", CLEAR_RANGE_A);
+    expect((await client.state.fetchPool(pool)).sqrtPrice).toBeLessThan(
+      (sqrtPrice * 99n) / 100n,
+    );
+    await sendTransactionExpectingError(
+      svm,
+      instructions,
+      market.lpOwner,
+      "ExceededSlippage",
+    );
+    await sendTransaction(svm, unbounded.instructions, market.lpOwner);
+  });
+
   it("redeposits one side into a different slot above the price", async () => {
     const pool = await initializeStaticPool(svm, client, market);
     const opened = await openFundedPosition(

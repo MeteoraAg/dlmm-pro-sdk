@@ -35,6 +35,7 @@ import {
   type RemoveLiquidityByBpsParameters,
   type RemoveLiquidityParameters,
   type RemovePositionParameters,
+  type SqrtPriceSlippage,
   type TickRange,
 } from "../generated";
 import {
@@ -271,6 +272,10 @@ export type CompoundFeesParams = Omit<PositionTokenAccounts, "tickRanges"> & {
    */
   maxAmountX?: bigint | null;
   maxAmountY?: bigint | null;
+  /**
+   * Defaults to a price within about 2% of the fetched pool price and no
+   * minimum liquidity; a `null` field skips its check.
+   */
   slippage?: NullableOptions<AddLiquidityImbalanceSlippage>;
   /** Defaults to the fetched layout version; `null` skips the check. */
   expectedLayoutVersion?: number | null;
@@ -278,6 +283,16 @@ export type CompoundFeesParams = Omit<PositionTokenAccounts, "tickRanges"> & {
   minAmountX?: bigint;
   minAmountY?: bigint;
 };
+
+/** 1% of the square root price on each side, about 2% of the price. */
+function defaultSqrtPriceSlippage(sqrtPrice: bigint): SqrtPriceSlippage {
+  const minSqrtPrice = (sqrtPrice * 99n) / 100n;
+  const maxSqrtPrice = (sqrtPrice * 101n) / 100n;
+  return {
+    minSqrtPrice: minSqrtPrice < MIN_SQRT_PRICE ? MIN_SQRT_PRICE : minSqrtPrice,
+    maxSqrtPrice: maxSqrtPrice > MAX_SQRT_PRICE ? MAX_SQRT_PRICE : maxSqrtPrice,
+  };
+}
 
 function requireTick(
   ticks: Map<number, DecodedTick>,
@@ -664,7 +679,7 @@ export class PositionService extends DlmmProProgram {
       maxAmountX: maxAmountX ?? null,
       maxAmountY: maxAmountY ?? null,
       slippage: params.slippage ?? {
-        sqrtPriceSlippage: null,
+        sqrtPriceSlippage: defaultSqrtPriceSlippage(pool.sqrtPrice),
         minLiquidity: null,
       },
       expectedLayoutVersion:

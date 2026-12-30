@@ -1782,7 +1782,7 @@ type CompoundFeesParams = Omit<PositionTokenAccounts, "tickRanges"> & {
   index: number; // Slot receiving the deposit
   maxAmountX?: bigint | null; // Deposit cap, transfer fee included; default: the claimed X after its transfer fee, or null when none
   maxAmountY?: bigint | null; // Deposit cap, transfer fee included; default: the claimed Y after its transfer fee, or null when none
-  slippage?: NullableOptions<AddLiquidityImbalanceSlippage>; // Default: no price band, no minimum liquidity
+  slippage?: NullableOptions<AddLiquidityImbalanceSlippage>; // Default: within about 2% of the pool price read, no minimum liquidity; a null field skips its check
   expectedLayoutVersion?: number | null; // Default: the layout version read; null skips the check
   minAmountX?: bigint; // Minimum token X the claim delivers after transfer fees; default 0
   minAmountY?: bigint; // Minimum token Y the claim delivers after transfer fees; default 0

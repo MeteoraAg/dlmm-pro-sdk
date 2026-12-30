@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Added `user` to `TransferHookLeg`, the owner of the user's token account. `getExtraAccountMetasForTransferHook` needs it for a hook that reads that account when the transaction creates it.
 
+### Changed
+
+- `compoundFees` without a `slippage` fails with `ExceededSlippage` when the pool price has moved by more than about 2%. It deposited at any price before. Pass `slippage: { sqrtPriceSlippage: null, minLiquidity: null }` for that.
+
 ### Fixed
 
 - The builders pass the hook program of a mint whose transfer hook has no list of extra accounts. The transaction failed with `MissingRemainingAccountForTransferHook`.
