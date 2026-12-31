@@ -35,6 +35,7 @@ import {
   type RemoveLiquidityByBpsParameters,
   type RemoveLiquidityParameters,
   type RemovePositionParameters,
+  type SqrtPriceSlippage,
   type TickRange,
 } from "../generated";
 import {
@@ -271,13 +272,30 @@ export type CompoundFeesParams = Omit<PositionTokenAccounts, "tickRanges"> & {
    */
   maxAmountX?: bigint | null;
   maxAmountY?: bigint | null;
+  /**
+   * Defaults to a price within about 2% of the fetched pool price and no
+   * minimum liquidity; a `null` field skips its check.
+   */
   slippage?: NullableOptions<AddLiquidityImbalanceSlippage>;
   /** Defaults to the fetched layout version; `null` skips the check. */
   expectedLayoutVersion?: number | null;
-  /** Minimums for the claim leg after transfer fees; default to none. */
+  /**
+   * Minimums for the claim leg after transfer fees. Default to the default cap
+   * of that side, or to none for a side whose cap is set.
+   */
   minAmountX?: bigint;
   minAmountY?: bigint;
 };
+
+/** 1% of the square root price on each side, about 2% of the price. */
+function defaultSqrtPriceSlippage(sqrtPrice: bigint): SqrtPriceSlippage {
+  const minSqrtPrice = (sqrtPrice * 99n) / 100n;
+  const maxSqrtPrice = (sqrtPrice * 101n) / 100n;
+  return {
+    minSqrtPrice: minSqrtPrice < MIN_SQRT_PRICE ? MIN_SQRT_PRICE : minSqrtPrice,
+    maxSqrtPrice: maxSqrtPrice > MAX_SQRT_PRICE ? MAX_SQRT_PRICE : maxSqrtPrice,
+  };
+}
 
 function requireTick(
   ticks: Map<number, DecodedTick>,
@@ -290,7 +308,11 @@ function requireTick(
   return tick;
 }
 
-type UserTokenAccounts = { userTokenX: Address; userTokenY: Address };
+type UserTokenAccounts = {
+  user: Address;
+  userTokenX: Address;
+  userTokenY: Address;
+};
 type PositionArrayWithPositions = {
   positionArray: PositionArray;
   positions: DecodedPosition[] | DecodedPositionWithReward[];
@@ -627,7 +649,7 @@ export class PositionService extends DlmmProProgram {
     if (!target) {
       throw PoolError.invalidParameters("index must be a slot of the position");
     }
-    let { maxAmountX, maxAmountY } = params;
+    let { maxAmountX, maxAmountY, minAmountX, minAmountY } = params;
     if (feeMints) {
       // What the claim delivers to the wallet, net of each mint's transfer fee.
       const [mintX, mintY, { epoch }] = feeMints;
@@ -651,16 +673,19 @@ export class PositionService extends DlmmProProgram {
       }
       if (maxAmountX === undefined) {
         maxAmountX = claimedX === 0n ? null : claimedX;
+        // Without it the deposit takes a shortfall of the claim from the wallet.
+        minAmountX ??= claimedX;
       }
       if (maxAmountY === undefined) {
         maxAmountY = claimedY === 0n ? null : claimedY;
+        minAmountY ??= claimedY;
       }
     }
     const parameters: NullableOptions<AddLiquidityImbalanceParameters> = {
       maxAmountX: maxAmountX ?? null,
       maxAmountY: maxAmountY ?? null,
       slippage: params.slippage ?? {
-        sqrtPriceSlippage: null,
+        sqrtPriceSlippage: defaultSqrtPriceSlippage(pool.sqrtPrice),
         minLiquidity: null,
       },
       expectedLayoutVersion:
@@ -676,8 +701,8 @@ export class PositionService extends DlmmProProgram {
         ...accounts,
         bitmap: claimable.bitmap,
         tickRanges: claimable.tickRanges,
-        minAmountX: params.minAmountX,
-        minAmountY: params.minAmountY,
+        minAmountX,
+        minAmountY,
       },
       pool,
       claimAccounts,
@@ -981,7 +1006,7 @@ export class PositionService extends DlmmProProgram {
       owner,
       this.userTokenSpecs(params, pool),
     );
-    return { userTokenX, userTokenY };
+    return { user: owner, userTokenX, userTokenY };
   }
 
   /**
@@ -1059,6 +1084,7 @@ export class PositionService extends DlmmProProgram {
         authority: deposit
           ? params.signer.address
           : programAccounts.poolAuthority,
+        user: params.user,
         deposit,
         programAddress: this.programAddress,
       });

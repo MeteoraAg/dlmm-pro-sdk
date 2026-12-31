@@ -181,7 +181,7 @@ export type MarketCapSchedulerBpsParams = {
   startingBaseFeeBps: number;
   endingBaseFeeBps: number;
   numberOfPeriod: number;
-  priceMultiple: number; // spot-price multiple of the initial price at which the fee settles, > 1
+  priceMultiple: number; // spot-price multiple of the initial price at which the fee settles at the latest, > 1
   schedulerExpirationDuration: number; // slots or seconds after activation when the fee settles regardless of price
 };
 

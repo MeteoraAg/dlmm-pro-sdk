@@ -201,6 +201,8 @@ const client = new DlmmProClient(rpc);
   passed explicitly is used as is, unless it is that associated token
   account. `initializeLaunchPool` wraps 1 lamport when its SOL proof account
   is empty.
+- When the wallet already holds wrapped SOL, only the first builder in a
+  transaction can spend SOL, because each builder counts that balance.
 - Builders read the accounts they need (pool, mints, transfer-hook accounts)
   at the default commitment of `rpc`, which is `confirmed` for
   `createSolanaRpc`.
@@ -759,6 +761,9 @@ await send(instructions, user);
 - Liquidity or a limit order between the price and `tickId` takes that input
   and the price stops there. `quotePartialFill` with the same `tickIdLimit`
   shows where the price ends.
+- When the input mint's transfer fee is 100%, the fee on that unit is the
+  mint's maximum fee, so the swap fails with `ExceededSlippage` instead of
+  taking the input. A move through a range without liquidity still works.
 - With the price already on the sqrt price of `tickId`, the transaction
   succeeds without changing the pool.
 - The pool treats the move as a swap, so `user` must be allowed to swap.
@@ -1452,10 +1457,9 @@ await send(instructions, owner);
 **Notes**
 
 - `ExceededSlippage` and delegate rules as for `addLiquidity`.
-- Throws `LiquidityIsZero` for a zero multiplier or weight,
-  `InvalidParameters` when the weight count differs from the selected slot
-  count, and `LiquidityIsTooHigh` when `multiplier * weight` exceeds
-  `i128::MAX`.
+- Throws `LiquidityIsZero` for a zero multiplier, `InvalidParameters` for a
+  zero weight or when the weight count differs from the selected slot count,
+  and `LiquidityIsTooHigh` when `multiplier * weight` exceeds `i128::MAX`.
 
 ---
 
@@ -1781,10 +1785,10 @@ type CompoundFeesParams = Omit<PositionTokenAccounts, "tickRanges"> & {
   index: number; // Slot receiving the deposit
   maxAmountX?: bigint | null; // Deposit cap, transfer fee included; default: the claimed X after its transfer fee, or null when none
   maxAmountY?: bigint | null; // Deposit cap, transfer fee included; default: the claimed Y after its transfer fee, or null when none
-  slippage?: NullableOptions<AddLiquidityImbalanceSlippage>; // Default: no price band, no minimum liquidity
+  slippage?: NullableOptions<AddLiquidityImbalanceSlippage>; // Default: within about 2% of the pool price read, no minimum liquidity; a null field skips its check
   expectedLayoutVersion?: number | null; // Default: the layout version read; null skips the check
-  minAmountX?: bigint; // Minimum token X the claim delivers after transfer fees; default 0
-  minAmountY?: bigint; // Minimum token Y the claim delivers after transfer fees; default 0
+  minAmountX?: bigint; // Minimum token X the claim delivers after transfer fees; default: the default maxAmountX, or 0 when maxAmountX is set
+  minAmountY?: bigint; // Minimum token Y the claim delivers after transfer fees; default: the default maxAmountY, or 0 when maxAmountY is set
 };
 ```
 
@@ -1809,6 +1813,10 @@ await send(instructions, owner);
 - The deposit is `addLiquidityImbalance` into slot `index`. With the default
   caps it uses only what the claim delivers, leaving existing wallet balances
   alone.
+- When the claim delivers less than a default cap, for example because the
+  fees were claimed in the meantime, the transaction fails with
+  `ExceededSlippage`. With a lower `minAmountX` or `minAmountY` the deposit
+  takes the difference from the wallet.
 - A side that earned nothing defaults to `null`, which fails with
   `ExceededSlippage` unless the slot needs none of that token at the current
   price. To compound into a slot that needs both tokens, pass a wallet-funded
@@ -2964,7 +2972,7 @@ const { pool: poolState, positions } =
 
 ### fetchTickArraysWithTicks
 
-Fetches several tick arrays in one RPC call.
+Fetches several tick arrays, up to 100 in each RPC call.
 
 **Function**
 
@@ -4459,6 +4467,7 @@ type TransferHookLeg = {
   source: Address; // Source token account
   destination: Address; // Destination token account
   authority: Address; // Transfer authority: the user, or derivePoolAuthority() for a transfer out of the pool
+  user?: Address; // Owner of the user's token account; needed when the transaction creates that account
 };
 ```
 

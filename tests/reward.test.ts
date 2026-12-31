@@ -7,13 +7,16 @@ import {
   DlmmProClient,
   encodePoolExtensions,
   liquidityBitmap,
+  NATIVE_MINT,
   NUM_REWARDS,
   PoolExtension,
   PoolErrorCode,
   Rounding,
 } from "../src";
+import { U64_MAX } from "../src/math";
 import {
   createFundedMarket,
+  createNativeMint,
   createSvmRpc,
   createToken,
   DEFAULT_TICK_RANGES,
@@ -147,6 +150,44 @@ describe("rewards", () => {
     const afterClaim = getTokenAmount(svm, userReward);
     await sendTransaction(svm, withdrawInstructions, market.lpOwner);
     expect(getTokenAmount(svm, userReward)).toBe(afterClaim);
+  });
+
+  it("wraps only what an emission in SOL costs when maxAmount is higher", async () => {
+    createNativeMint(svm);
+    const market = await createFundedMarket({ svm });
+    const pool = await initializeStaticPool(svm, client, market, {
+      configArgs: {
+        ...defaultStaticConfigArgs(),
+        extensions: encodePoolExtensions([PoolExtension.LiquidityMining]),
+      },
+    });
+    const { instructions: initInstructions, rewardVault } =
+      await client.reward.initializeReward({
+        pool,
+        rewardMint: NATIVE_MINT,
+        rewardAuthority: market.creator.address,
+        creator: market.creator,
+        payer: market.payer,
+      });
+    await sendTransaction(svm, initInstructions, market.payer);
+
+    const openTime = 100_000n;
+    const duration = 86_400n;
+    const { instructions } = await client.reward.setRewardEmission({
+      pool,
+      rewardMint: NATIVE_MINT,
+      funder: market.creator,
+      authority: market.creator,
+      parameters: {
+        index: 0,
+        openTime,
+        endTime: openTime + duration,
+        emissionPerSecond: 1n << 64n,
+        maxAmount: U64_MAX,
+      },
+    });
+    await sendTransaction(svm, instructions, market.creator);
+    expect(getTokenAmount(svm, rewardVault)).toBe(duration);
   });
 
   it("rounds the reward funding amount in the requested direction", () => {

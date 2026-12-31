@@ -10,6 +10,7 @@ import {
   LimitOrderDelegatePermission,
   limitOrderDelegatePermissionMask,
   liquidityBitmap,
+  NATIVE_MINT,
   PoolErrorCode,
   PoolExtension,
   PositionDelegatePermission,
@@ -17,10 +18,13 @@ import {
   type TickRange,
 } from "../src";
 import {
+  accountExists,
   accrueFees,
   approveNftDelegate,
+  associatedTokenAddress,
   createAndFundWallet,
   createFundedMarket,
+  createNativeMint,
   createSvmRpc,
   createToken,
   defaultStaticConfigArgs,
@@ -32,6 +36,7 @@ import {
   lpAccounts,
   mintSplTokenTo,
   openFundedPosition,
+  openPosition,
   seedPoolLiquidity,
   sendTransaction,
   warpToTime,
@@ -167,6 +172,40 @@ describe("NFT delegates", () => {
 
     expect(getTokenAmount(svm, market.lpTokenX) - xBefore).toBe(claimable.feeX);
     expect(getTokenAmount(svm, market.lpTokenY) - yBefore).toBe(claimable.feeY);
+  });
+
+  it("leaves the owner's SOL wrapped when it claims fees", async () => {
+    createNativeMint(svm);
+    const solPool = await initializeStaticPool(svm, client, {
+      ...market,
+      tokenYMint: NATIVE_MINT,
+    });
+    const opened = await openPosition(svm, client, {
+      pool: solPool,
+      owner: market.lpOwner.address,
+      payer: market.payer,
+      tickRanges: [RANGE],
+    });
+    await approveNftDelegate(svm, {
+      nftAccount: opened.nftAccount,
+      owner: market.lpOwner,
+      delegate: delegate.address,
+    });
+    await grant(opened.nftMint, [PositionDelegatePermission.ClaimFee]);
+
+    const wrappedSol = await associatedTokenAddress(
+      NATIVE_MINT,
+      market.lpOwner.address,
+    );
+    const { instructions } = await client.position.claimFee({
+      ...delegateAccounts(solPool, opened.nftMint),
+      tokenYMint: NATIVE_MINT,
+      userTokenY: wrappedSol,
+      bitmap: liquidityBitmap([0]),
+      tickRanges: [RANGE],
+    });
+    await sendTransaction(svm, instructions, delegate);
+    expect(accountExists(svm, wrappedSol)).toBe(true);
   });
 
   it("cancels a limit order to the owner's token accounts", async () => {

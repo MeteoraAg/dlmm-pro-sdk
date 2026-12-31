@@ -174,7 +174,8 @@ export class LimitOrderService extends DlmmProProgram {
         mint: params.tokenMint,
         tokenProgram,
         account: params.userToken,
-        wrapAmount: maxAmount,
+        // SOL has no transfer fee, so the order takes exactly its tick amounts.
+        wrapAmount: ticks.reduce((sum, tick) => sum + tick.amount, 0n),
       },
     ];
     const [userToken] = await this.resolveTokenAccounts(
@@ -277,6 +278,7 @@ export class LimitOrderService extends DlmmProProgram {
           source: params.userToken,
           destination: reserve,
           authority: params.owner.address,
+          user: params.owner.address,
         },
       },
     });
@@ -406,6 +408,7 @@ export class LimitOrderService extends DlmmProProgram {
         userTokenX,
         userTokenY,
         authority: programAccounts.poolAuthority,
+        user: params.owner,
         deposit: false,
         programAddress: this.programAddress,
       });

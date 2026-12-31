@@ -123,7 +123,7 @@ export type TimeSchedulerBpsParams = {
   startingBaseFeeBps: number;
   endingBaseFeeBps: number;
   numberOfPeriod: number;
-  totalDuration: number; // slots or seconds, per the pool's activation type
+  totalDuration: number; // slots or seconds, per the pool's activation type; the fee settles earlier unless it is a multiple of numberOfPeriod
 };
 
 export function timeSchedulerBaseFeeParameters(

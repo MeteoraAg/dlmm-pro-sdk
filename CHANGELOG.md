@@ -19,6 +19,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## @meteora-ag/dlmm-pro-sdk [0.3.2] - [PR #41](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/41)
+
+### Added
+
+- Added `user` to `TransferHookLeg`, the owner of the user's token account. `getExtraAccountMetasForTransferHook` needs it for a hook that reads that account when the transaction creates it.
+
+### Changed
+
+- `compoundFees` without a `slippage` fails with `ExceededSlippage` when the pool price has moved by more than about 2%. It deposited at any price before. Pass `slippage: { sqrtPriceSlippage: null, minLiquidity: null }` for that.
+
+### Fixed
+
+- The builders pass the hook program of a mint whose transfer hook has no list of extra accounts. The transaction failed with `MissingRemainingAccountForTransferHook`.
+- The builders resolve a transfer hook that reads the token accounts of the transfer when they create one of them. They threw "Invalid transfer hook seed", for example in a deposit, `compoundFees` or `syncPoolPrice` for a wallet that never held the token.
+- The builders create every associated token account that is not initialized yet. They missed some, and threw when the token was SOL.
+- The instructions of several builders can go in one transaction when the wallet has a wrapped SOL account. The first builder closed the account and the next one failed. If the account holds SOL, only the first builder can spend SOL, because each one counts that balance.
+- `openLimitOrder` wraps the sum of the tick amounts for an order in SOL, and `setRewardEmission` with an `openTime` wraps the cost of the emission. They wrapped `maxAmount`, so a higher `maxAmount` needed that much SOL in the wallet.
+- `fetchTickArraysWithTicks` takes more than 100 tick arrays. The RPC rejected the request.
+- `compoundFees` without a `maxAmountX` or `maxAmountY` fails with `ExceededSlippage` when the claim delivers less of that token than the default cap, for example because the fees were claimed in the meantime. The deposit took the difference from the wallet.
+- `syncPoolPrice` fails with `ExceededSlippage` when it reaches liquidity and the input mint's transfer fee is 100%. It paid the mint's maximum fee.
+
 ## @meteora-ag/dlmm-pro-sdk [0.3.1] - [PR #34](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/34)
 
 ### Fixed

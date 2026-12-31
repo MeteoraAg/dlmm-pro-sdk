@@ -313,6 +313,7 @@ export async function initializeStaticPool(
   options: {
     initialSqrtPrice?: bigint;
     configArgs?: NullableOptions<StaticConfigParameters>;
+    tokenBadgeX?: Address;
     tokenBadgeY?: Address;
   } = {},
 ): Promise<Address> {
@@ -331,6 +332,7 @@ export async function initializeStaticPool(
       creator: market.creator.address,
       payer: market.payer,
       initialSqrtPrice: options.initialSqrtPrice ?? SQRT_PRICE_ONE,
+      tokenBadgeX: options.tokenBadgeX,
       tokenBadgeY: options.tokenBadgeY,
     });
   await sendTransaction(svm, instructions, market.payer);

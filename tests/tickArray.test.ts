@@ -107,6 +107,29 @@ describe("initializeTickArray", () => {
   });
 });
 
+describe("fetchTickArraysWithTicks", () => {
+  it("reads more tick arrays than one RPC request takes", async () => {
+    const svm = initializeSVM();
+    const client = new DlmmProClient(createSvmRpc(svm));
+    const market = await createFundedMarket({ svm });
+    const pool = await initializeStaticPool(svm, client, market);
+    const indexes = Array.from({ length: 101 }, (_, index) => index);
+    const tickArrays: Address[] = [];
+    for (const index of indexes) {
+      const { instructions, tickArray } = await client.pool.initializeTickArray(
+        { pool, index, funder: market.payer },
+      );
+      await sendTransaction(svm, instructions, market.payer);
+      tickArrays.push(tickArray);
+    }
+
+    const loaded = await client.state.fetchTickArraysWithTicks(tickArrays, {
+      withReward: false,
+    });
+    expect(loaded.map(({ tickArray }) => tickArray.tickIndex)).toEqual(indexes);
+  });
+});
+
 describe("tickArraysForTickIds", () => {
   it("returns each array once, ascending by index", async () => {
     const pool = (await generateKeyPairSigner()).address;

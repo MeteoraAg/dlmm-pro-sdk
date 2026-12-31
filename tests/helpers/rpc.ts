@@ -28,6 +28,8 @@ export type AccountRequest = {
 };
 
 const METHOD_NOT_FOUND = -32601;
+const INVALID_PARAMS = -32602;
+const MAX_MULTIPLE_ACCOUNTS = 100;
 
 // Kit requests base64 for every account read the SDK makes.
 function encodeAccount(svm: LiteSVM, address: Address) {
@@ -68,6 +70,16 @@ function respond(
     case "getMultipleAccounts": {
       const addresses = params[0] as Address[];
       requests?.push({ method, addresses });
+      if (addresses.length > MAX_MULTIPLE_ACCOUNTS) {
+        return {
+          jsonrpc: "2.0",
+          id,
+          error: {
+            code: INVALID_PARAMS,
+            message: `Too many inputs provided; max ${MAX_MULTIPLE_ACCOUNTS}`,
+          },
+        };
+      }
       return ok({
         context,
         value: addresses.map((address) => encodeAccount(svm, address)),

@@ -6,7 +6,7 @@ import {
   type Instruction,
   type TransactionSigner,
 } from "@solana/kit";
-import { DEFAULT_ADDRESS } from "../constants";
+import { DEFAULT_ADDRESS, MAX_BASIS_POINT } from "../constants";
 import { PoolError } from "../errors";
 import {
   getClaimPartnerFeeInstruction,
@@ -627,7 +627,8 @@ export class PoolService extends DlmmProProgram {
           minimumOutputAmount: 0n,
           tickIdLimit: params.tickId,
           feeLimit: {
-            maxTransferFeeInputMintBps: null,
+            // At 100% the fee on that unit is the mint's maximum fee.
+            maxTransferFeeInputMintBps: MAX_BASIS_POINT - 1,
             maxTransferFeeOutputMintBps: null,
             maxTradingFeeNumerator: null,
           },
@@ -769,6 +770,7 @@ export class PoolService extends DlmmProProgram {
         userTokenX: receiverTokenX,
         userTokenY: receiverTokenY,
         authority: programAccounts.poolAuthority,
+        user: params.signer.address,
         deposit: false,
         programAddress: this.programAddress,
       });

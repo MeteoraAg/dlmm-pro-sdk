@@ -69,6 +69,9 @@ import {
   type DecodedTickWithReward,
 } from "../types";
 
+// The RPC rejects a getMultipleAccounts request for more than 100 addresses.
+const MAX_MULTIPLE_ACCOUNTS = 100;
+
 function accountDecoder<T>(
   name: string,
   discriminator: ReadonlyUint8Array,
@@ -290,10 +293,16 @@ export class StateService {
       ticks: DecodedTick[] | DecodedTickWithReward[];
     }[]
   > {
-    if (tickArrayAddresses.length === 0) {
-      return [];
+    const requests: Promise<MaybeEncodedAccount[]>[] = [];
+    for (let i = 0; i < tickArrayAddresses.length; i += MAX_MULTIPLE_ACCOUNTS) {
+      requests.push(
+        fetchEncodedAccounts(
+          this.rpc,
+          tickArrayAddresses.slice(i, i + MAX_MULTIPLE_ACCOUNTS),
+        ),
+      );
     }
-    const accounts = await fetchEncodedAccounts(this.rpc, tickArrayAddresses);
+    const accounts = (await Promise.all(requests)).flat();
     return accounts.map((account) => {
       const data = this.ownedData(account, this.programAddress);
       return {
