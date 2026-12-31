@@ -379,6 +379,40 @@ describe("fee compounding", () => {
     await sendTransaction(svm, unbounded.instructions, market.lpOwner);
   });
 
+  it("does not deposit from the wallet when the fees are already claimed", async () => {
+    const pool = await initializeStaticPool(svm, client, market);
+    const opened = await openFundedPosition(svm, client, market, pool, [
+      RANGE_A,
+    ]);
+    await accrueFees(svm, client, market, pool);
+
+    const accounts = lpAccounts(market, pool, opened.nftMint);
+    const { instructions, claimable } = await client.position.compoundFees({
+      ...accounts,
+      index: 0,
+    });
+    const withoutMinimums = await client.position.compoundFees({
+      ...accounts,
+      index: 0,
+      minAmountX: 0n,
+      minAmountY: 0n,
+    });
+    const { instructions: claim } = await client.position.claimFee({
+      ...accounts,
+      bitmap: claimable.bitmap,
+      tickRanges: claimable.tickRanges,
+    });
+    await sendTransaction(svm, claim, market.lpOwner);
+
+    await sendTransactionExpectingError(
+      svm,
+      instructions,
+      market.lpOwner,
+      "ExceededSlippage",
+    );
+    await sendTransaction(svm, withoutMinimums.instructions, market.lpOwner);
+  });
+
   it("redeposits one side into a different slot above the price", async () => {
     const pool = await initializeStaticPool(svm, client, market);
     const opened = await openFundedPosition(

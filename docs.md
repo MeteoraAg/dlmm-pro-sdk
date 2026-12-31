@@ -1784,8 +1784,8 @@ type CompoundFeesParams = Omit<PositionTokenAccounts, "tickRanges"> & {
   maxAmountY?: bigint | null; // Deposit cap, transfer fee included; default: the claimed Y after its transfer fee, or null when none
   slippage?: NullableOptions<AddLiquidityImbalanceSlippage>; // Default: within about 2% of the pool price read, no minimum liquidity; a null field skips its check
   expectedLayoutVersion?: number | null; // Default: the layout version read; null skips the check
-  minAmountX?: bigint; // Minimum token X the claim delivers after transfer fees; default 0
-  minAmountY?: bigint; // Minimum token Y the claim delivers after transfer fees; default 0
+  minAmountX?: bigint; // Minimum token X the claim delivers after transfer fees; default: the default maxAmountX, or 0 when maxAmountX is set
+  minAmountY?: bigint; // Minimum token Y the claim delivers after transfer fees; default: the default maxAmountY, or 0 when maxAmountY is set
 };
 ```
 
@@ -1810,6 +1810,10 @@ await send(instructions, owner);
 - The deposit is `addLiquidityImbalance` into slot `index`. With the default
   caps it uses only what the claim delivers, leaving existing wallet balances
   alone.
+- When the claim delivers less than a default cap, for example because the
+  fees were claimed in the meantime, the transaction fails with
+  `ExceededSlippage`. With a lower `minAmountX` or `minAmountY` the deposit
+  takes the difference from the wallet.
 - A side that earned nothing defaults to `null`, which fails with
   `ExceededSlippage` unless the slot needs none of that token at the current
   price. To compound into a slot that needs both tokens, pass a wallet-funded

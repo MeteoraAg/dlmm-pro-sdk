@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The instructions of several builders can go in one transaction when the wallet has a wrapped SOL account. The first builder closed the account and the next one failed. If the account holds SOL, only the first builder can spend SOL, because each one counts that balance.
 - `openLimitOrder` wraps the sum of the tick amounts for an order in SOL, and `setRewardEmission` with an `openTime` wraps the cost of the emission. They wrapped `maxAmount`, so a higher `maxAmount` needed that much SOL in the wallet.
 - `fetchTickArraysWithTicks` takes more than 100 tick arrays. The RPC rejected the request.
+- `compoundFees` without a `maxAmountX` or `maxAmountY` fails with `ExceededSlippage` when the claim delivers less of that token than the default cap, for example because the fees were claimed in the meantime. The deposit took the difference from the wallet.
 
 ## @meteora-ag/dlmm-pro-sdk [0.3.1] - [PR #34](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/34)
 
