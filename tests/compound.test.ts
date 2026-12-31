@@ -246,6 +246,47 @@ describe("fee compounding", () => {
     );
   });
 
+  it("fails rather than spend the wallet when the fees were claimed first", async () => {
+    const pool = await initializeStaticPool(svm, client, market);
+    const opened = await openFundedPosition(svm, client, market, pool, [
+      RANGE_A,
+    ]);
+    await accrueFees(svm, client, market, pool);
+    const accounts = lpAccounts(market, pool, opened.nftMint);
+    const compound = await client.position.compoundFees({
+      ...accounts,
+      index: 0,
+    });
+    const { maxAmountX, maxAmountY } = compound.parameters;
+    // Caps the caller sets may be paid from the wallet.
+    const walletFunded = await client.position.compoundFees({
+      ...accounts,
+      index: 0,
+      maxAmountX,
+      maxAmountY,
+    });
+    const { instructions: claim } = await client.position.claimFee({
+      ...accounts,
+      tickRanges: [RANGE_A],
+      bitmap: liquidityBitmap([0]),
+    });
+    await sendTransaction(svm, claim, market.lpOwner);
+
+    const xBefore = getTokenAmount(svm, market.lpTokenX);
+    const yBefore = getTokenAmount(svm, market.lpTokenY);
+    await sendTransactionExpectingError(
+      svm,
+      compound.instructions,
+      market.lpOwner,
+      "ExceededSlippage",
+    );
+    expect(getTokenAmount(svm, market.lpTokenX)).toBe(xBefore);
+    expect(getTokenAmount(svm, market.lpTokenY)).toBe(yBefore);
+
+    await sendTransaction(svm, walletFunded.instructions, market.lpOwner);
+    expect(getTokenAmount(svm, market.lpTokenX)).toBeLessThan(xBefore);
+  });
+
   it("reads each mint once", async () => {
     const pool = await initializeStaticPool(svm, client, market);
     const opened = await openFundedPosition(svm, client, market, pool, [

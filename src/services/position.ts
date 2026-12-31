@@ -274,7 +274,10 @@ export type CompoundFeesParams = Omit<PositionTokenAccounts, "tickRanges"> & {
   slippage?: NullableOptions<AddLiquidityImbalanceSlippage>;
   /** Defaults to the fetched layout version; `null` skips the check. */
   expectedLayoutVersion?: number | null;
-  /** Minimums for the claim leg after transfer fees; default to none. */
+  /**
+   * Minimums for the claim leg after transfer fees. Default to the redeposit
+   * cap on a side whose cap is defaulted, and to none on a side whose cap is set.
+   */
   minAmountX?: bigint;
   minAmountY?: bigint;
 };
@@ -627,7 +630,7 @@ export class PositionService extends DlmmProProgram {
     if (!target) {
       throw PoolError.invalidParameters("index must be a slot of the position");
     }
-    let { maxAmountX, maxAmountY } = params;
+    let { maxAmountX, maxAmountY, minAmountX, minAmountY } = params;
     if (feeMints) {
       // What the claim delivers to the wallet, net of each mint's transfer fee.
       const [mintX, mintY, { epoch }] = feeMints;
@@ -651,9 +654,11 @@ export class PositionService extends DlmmProProgram {
       }
       if (maxAmountX === undefined) {
         maxAmountX = claimedX === 0n ? null : claimedX;
+        minAmountX ??= claimedX;
       }
       if (maxAmountY === undefined) {
         maxAmountY = claimedY === 0n ? null : claimedY;
+        minAmountY ??= claimedY;
       }
     }
     const parameters: NullableOptions<AddLiquidityImbalanceParameters> = {
@@ -676,8 +681,8 @@ export class PositionService extends DlmmProProgram {
         ...accounts,
         bitmap: claimable.bitmap,
         tickRanges: claimable.tickRanges,
-        minAmountX: params.minAmountX,
-        minAmountY: params.minAmountY,
+        minAmountX,
+        minAmountY,
       },
       pool,
       claimAccounts,

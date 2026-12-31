@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `compoundFees` with default caps no longer spends the wallet's own balance when the claim delivers less than expected. `minAmountX` and `minAmountY` now default to the default caps, so the transaction fails with `ExceededSlippage` instead.
+
 ### Security
 
 ## @meteora-ag/dlmm-pro-sdk [0.3.1] - [PR #34](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/34)
