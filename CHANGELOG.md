@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `openLimitOrder` wraps the sum of the tick amounts for an order in SOL, and `setRewardEmission` with an `openTime` wraps the cost of the emission. They wrapped `maxAmount`, so a higher `maxAmount` needed that much SOL in the wallet.
 - `fetchTickArraysWithTicks` takes more than 100 tick arrays. The RPC rejected the request.
 - `compoundFees` without a `maxAmountX` or `maxAmountY` fails with `ExceededSlippage` when the claim delivers less of that token than the default cap, for example because the fees were claimed in the meantime. The deposit took the difference from the wallet.
+- `syncPoolPrice` fails with `ExceededSlippage` when it reaches liquidity and the input mint's transfer fee is 100%. It paid the mint's maximum fee.
 
 ## @meteora-ag/dlmm-pro-sdk [0.3.1] - [PR #34](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/34)
 

@@ -413,6 +413,52 @@ describe("swap", () => {
       expect(getTokenAmount(svm, swapperTokenX)).toBe(xBefore);
     });
 
+    it("moves for free at a transfer fee of 100% and fails on liquidity", async () => {
+      const tokenXMint = await createToken2022Mint(svm, market.payer, [
+        {
+          type: "TransferFeeConfig",
+          transferFeeBasisPoints: 10_000,
+          maximumFee: 1_000_000_000n,
+        },
+      ]);
+      const swapperTokenX = await mintSplTokenTo(
+        svm,
+        market.payer,
+        tokenXMint,
+        market.swapper.address,
+        TOKEN_2022_PROGRAM_ADDRESS,
+      );
+      const lpTokenX = await mintSplTokenTo(
+        svm,
+        market.payer,
+        tokenXMint,
+        market.lpOwner.address,
+        TOKEN_2022_PROGRAM_ADDRESS,
+      );
+      const feeMarket = { ...market, tokenXMint, swapperTokenX, lpTokenX };
+      const gapped = await initializeStaticPool(svm, client, feeMarket);
+      await openFundedPosition(svm, client, feeMarket, gapped, [
+        { tickLowerId: -100, tickUpperId: -50 },
+      ]);
+      const xBefore = getTokenAmount(svm, swapperTokenX);
+
+      await syncPoolPrice(gapped, -20);
+      expect(await priceOf(gapped)).toEqual(priceAt(-20, -21));
+      expect(getTokenAmount(svm, swapperTokenX)).toBe(xBefore);
+
+      const { instructions } = await client.pool.syncPoolPrice({
+        pool: gapped,
+        user: market.swapper,
+        tickId: -300,
+      });
+      await sendTransactionExpectingError(
+        svm,
+        instructions,
+        market.swapper,
+        "ExceededSlippage",
+      );
+    });
+
     it("wraps the one unit of a SOL input and unwraps it after", async () => {
       createNativeMint(svm);
       const empty = await initializeStaticPool(svm, client, {
