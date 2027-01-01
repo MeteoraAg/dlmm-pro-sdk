@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-## @meteora-ag/dlmm-pro-sdk [0.3.3]
+## @meteora-ag/dlmm-pro-sdk [0.3.3] - [PR #44](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/44)
 
 ### Added
 
