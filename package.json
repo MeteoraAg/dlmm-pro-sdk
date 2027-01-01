@@ -43,6 +43,7 @@
     "build": "rm -rf dist && tsup src/index.ts --format esm,cjs && tsc -p tsconfig.build.json && printf 'export * from \"./index.js\";\\n' > dist/index.d.mts && mkdir -p dist/idl/dlmm-pro dist/idl/access-registry && cp src/idl/dlmm-pro/dlmm_pro.json dist/idl/dlmm-pro/ && cp src/idl/access-registry/access_registry.json dist/idl/access-registry/",
     "clean": "rm -rf dist node_modules",
     "generate": "node codama.mjs",
+    "generate:go": "node go/codama.mjs",
     "typecheck": "tsc -p tsconfig.tests.json",
     "format": "prettier --check .",
     "format:fix": "prettier --write .",
@@ -62,6 +63,7 @@
   },
   "devDependencies": {
     "@codama/nodes-from-anchor": "^1.5.6",
+    "@codama/renderers-go": "^2.1.1",
     "@codama/renderers-js": "^2.9.1",
     "@solana/kit": "^8.6.0",
     "@types/node": "^24.13.3",
