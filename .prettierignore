@@ -8,3 +8,4 @@ src/generated
 tests/fixtures
 target
 commons/idls
+go/dlmmpro/testdata/*.json
