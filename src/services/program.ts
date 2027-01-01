@@ -301,6 +301,7 @@ export class DlmmProProgram {
               destination: xIsInput ? reserveX : userTokenOut,
               authority: xIsInput ? user : poolAuthority,
               user,
+              poolAuthority,
             },
           },
           transferHookY: {
@@ -311,6 +312,7 @@ export class DlmmProProgram {
               destination: xIsInput ? userTokenOut : reserveY,
               authority: xIsInput ? poolAuthority : user,
               user,
+              poolAuthority,
             },
           },
           transferHookReferral: params.referralHook ?? {},

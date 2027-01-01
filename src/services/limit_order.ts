@@ -279,6 +279,7 @@ export class LimitOrderService extends DlmmProProgram {
           destination: reserve,
           authority: params.owner.address,
           user: params.owner.address,
+          poolAuthority: programAccounts.poolAuthority,
         },
       },
     });

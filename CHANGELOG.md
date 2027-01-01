@@ -19,6 +19,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## @meteora-ag/dlmm-pro-sdk [0.3.3] - [PR #44](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/44)
+
+### Added
+
+- Added `poolAuthority` to `TransferHookLeg`, the owner of the vault that the user pays into. It defaults to `derivePoolAuthority()`, so only a program at another address needs it.
+
+### Fixed
+
+- The builders resolve a transfer hook that reads the owner of a vault when the vault is created in the same transaction, for example `initializeReward` and `setRewardEmission` together. They took the user as the owner, and the transaction failed.
+
 ## @meteora-ag/dlmm-pro-sdk [0.3.2] - [PR #41](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/41)
 
 ### Added
