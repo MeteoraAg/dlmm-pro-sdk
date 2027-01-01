@@ -1,6 +1,6 @@
 # DLMM Pro SDK
 
-TypeScript SDK and Rust crate for the Meteora DLMM Pro program.
+TypeScript SDK, Rust crate and Go module for the Meteora DLMM Pro program.
 
 The function reference is in [docs.md](docs.md).
 
@@ -229,6 +229,18 @@ let tick_arrays =
 // Fetch and parse the tick arrays and both mints, then:
 let quote = quote_exact_in(QuoteExactInParams { /* pool address, parsed accounts, mint data, clock */ })?;
 ```
+
+## Go
+
+The Go SDK in [go/](go) has account readers, instruction builders, quotes,
+liquidity shapes and helpers on top of
+[solana-go](https://github.com/gagliardetto/solana-go):
+
+```bash
+go get github.com/MeteoraAg/dlmm-pro-sdk/go@latest
+```
+
+Usage is in [go/README.md](go/README.md).
 
 ## CPI Example
 

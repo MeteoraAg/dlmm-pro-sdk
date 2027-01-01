@@ -19,6 +19,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## go [0.1.0]
+
+### Added
+
+- Added a Go SDK for DLMM Pro release 0.2.0, `github.com/MeteoraAg/dlmm-pro-sdk/go`. It is built on `solana-go` and released with tags of the form `go/v0.1.0`.
+- Added the `dlmmproidl` package with the program's accounts, events, errors and instructions, generated from the same IDL as the TypeScript SDK. It leaves out the operator and admin instructions.
+- Added the `dlmmpro` package with a client that reads accounts and builds the instructions to create pools, swap, manage positions and their liquidity, claim and compound fees, lock liquidity, place limit orders, delegate positions and limit orders, and set up and claim rewards. It covers Token-2022 tokens with a transfer fee or a transfer hook.
+- Added quotes for full and partial swaps, which match the TypeScript SDK and the program.
+- Added liquidity shapes for positions and limit orders, and helpers for prices, ticks, liquidity amounts, slippage, base and dynamic fees, activation and rewards.
+
 ## @meteora-ag/dlmm-pro-sdk [0.3.2] - [PR #41](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/41)
 
 ### Added
