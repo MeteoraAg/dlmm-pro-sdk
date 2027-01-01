@@ -27,7 +27,7 @@ import {
   transferFeeMintReader,
   type DlmmProRpc,
 } from "./account_reads";
-import { deriveReserve } from "./pda";
+import { derivePoolAuthority, deriveReserve } from "./pda";
 import { remainingAccountsFromHooks, type HookKey } from "./remaining_accounts";
 
 /** The Execute instruction of the transfer hook interface: its discriminator and a u64 amount of zero. */
@@ -42,9 +42,11 @@ export type TransferHookLeg = {
   authority: Address;
   /**
    * The owner of the user's token account, which is `source` or `destination`.
-   * Needed for a hook that reads that account when the transaction creates it.
+   * Needed for a hook that reads a token account that the transaction creates.
    */
   user?: Address;
+  /** The owner of the vault that `user` pays into. Default: `derivePoolAuthority()`. */
+  poolAuthority?: Address;
 };
 
 /** Reserve PDAs and the X/Y legs of an instruction moving both tokens between the user and the reserves. */
@@ -67,9 +69,10 @@ export async function reserveTransferLegs(args: {
   transferHookY: TransferHookLeg;
 }> {
   const programAddress = args.programAddress ?? DLMM_PRO_PROGRAM_ADDRESS;
-  const [reserveX, reserveY] = await Promise.all([
+  const [reserveX, reserveY, poolAuthority] = await Promise.all([
     deriveReserve(args.tokenXMint, args.pool, programAddress),
     deriveReserve(args.tokenYMint, args.pool, programAddress),
+    derivePoolAuthority(programAddress),
   ]);
   const leg = (
     mint: Address,
@@ -81,6 +84,7 @@ export async function reserveTransferLegs(args: {
     destination: args.deposit ? reserve : userToken,
     authority: args.authority,
     user: args.user,
+    poolAuthority,
   });
   return {
     reserveX,
@@ -142,15 +146,22 @@ async function resolveHookMetas(
 ): Promise<AccountMeta[]> {
   const accountData = new Map<Address, ReadonlyUint8Array>();
   if (leg.user) {
-    for (const account of await fetchEncodedAccounts(rpc, [
+    // A transfer that the user signs pays into a vault.
+    const destinationOwner =
+      leg.authority === leg.user
+        ? (leg.poolAuthority ?? (await derivePoolAuthority()))
+        : leg.user;
+    const accounts = await fetchEncodedAccounts(rpc, [
       leg.source,
       leg.destination,
-    ])) {
+    ]);
+    const owners = [leg.user, destinationOwner];
+    for (const [i, account] of accounts.entries()) {
       accountData.set(
         account.address,
         account.exists && account.programAddress === TOKEN_2022_PROGRAM_ADDRESS
           ? account.data
-          : newTokenAccountData(leg.mint, leg.user),
+          : newTokenAccountData(leg.mint, owners[i]),
       );
     }
   }

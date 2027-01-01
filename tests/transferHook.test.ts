@@ -429,7 +429,7 @@ describe("a pool of a mint with a hook that reads the owners of both token accou
     await sendTransaction(svm, instructions, market.lpOwner);
   });
 
-  it("claims a reward, and withdraws ineligible rewards", async () => {
+  it("funds a reward in the transaction that creates it, claims it, and withdraws ineligible rewards", async () => {
     const {
       creator,
       payer,
@@ -446,7 +446,6 @@ describe("a pool of a mint with a hook that reads the owners of both token accou
         payer,
         tokenBadge,
       });
-    await sendTransaction(svm, initInstructions, payer);
     await mintSplTokenTo(
       svm,
       payer,
@@ -469,7 +468,11 @@ describe("a pool of a mint with a hook that reads the owners of both token accou
           maxAmount: endTime,
         },
       });
-    await sendTransaction(svm, emitInstructions, payer);
+    await sendTransaction(
+      svm,
+      [...initInstructions, ...emitInstructions],
+      payer,
+    );
     warpToTime(svm, endTime);
 
     const { instructions: claimInstructions } = await client.reward.claimReward(

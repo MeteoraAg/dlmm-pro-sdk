@@ -143,6 +143,7 @@ export class RewardService extends DlmmProProgram {
             destination: rewardVault,
             authority: params.funder.address,
             user: params.funder.address,
+            poolAuthority: programAccounts.poolAuthority,
           },
         },
       }),
