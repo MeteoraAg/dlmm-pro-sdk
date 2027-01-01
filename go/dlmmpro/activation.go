@@ -192,7 +192,7 @@ func (p PoolActivation) point() *uint64 {
 
 func (p activationContext) validateBondingCurve(a Activation) error {
 	if a.ReachedTarget {
-		return fmt.Errorf("%w: a new bonding curve has not reached its target", ErrInvalidParameter)
+		return fmt.Errorf("%w: set ReachedTarget to false for a new bonding curve", ErrInvalidParameter)
 	}
 	if a.TargetIncreaseBps <= BasisPointMax {
 		return fmt.Errorf("%w: target increase of %d bps is not above %d", ErrInvalidParameter, a.TargetIncreaseBps, BasisPointMax)

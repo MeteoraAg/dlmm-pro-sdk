@@ -261,10 +261,10 @@ const (
 	// period after activation.
 	BaseFeeModeTimeSchedulerExponential
 	// BaseFeeModeMarketCapSchedulerLinear lowers the fee by a fixed step each
-	// time the price rises by a fixed share of the initial price.
+	// time the sqrt price rises by a fixed share of the initial one.
 	BaseFeeModeMarketCapSchedulerLinear
 	// BaseFeeModeMarketCapSchedulerExponential lowers the fee by a fixed share
-	// each time the price rises by a fixed share of the initial price.
+	// each time the sqrt price rises by a fixed share of the initial one.
 	BaseFeeModeMarketCapSchedulerExponential
 )
 
