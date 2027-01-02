@@ -639,6 +639,21 @@ async def test_inventory_is_what_closing_pays_out(desk: Desk) -> None:
     assert maker.market.inventory().total == maker.held()
 
 
+async def test_position_amounts_are_what_closing_one_of_two_pays_out(desk: Desk) -> None:
+    maker = await traded_position(desk)
+    position = only_position(maker)
+    await maker.send(maker.market.open_position([span(maker, -100, 100, 10**6, 10**6)]))
+    (other,) = (item for item in maker.market.positions.values() if item != position)
+    amounts, before = maker.market.position_amounts(position), maker.held()
+    rest = maker.market.position_amounts(other)
+    assert maker.market.inventory().positions == amounts.plus(rest)
+    await maker.send(maker.market.close_position(position))
+    paid, slack = change(maker.held(), before), len(position.ranges)
+    assert paid.x == pytest.approx(amounts.x, abs=slack)
+    assert paid.y == pytest.approx(amounts.y, abs=slack)
+    assert only_position(maker) == other
+
+
 async def test_a_claim_pays_the_fees(desk: Desk) -> None:
     maker = await traded_position(desk)
     position, before = only_position(maker), maker.held()

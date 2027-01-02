@@ -208,7 +208,8 @@ print(inventory.total, inventory.wallet, inventory.orders, inventory.positions)
 ```
 
 It counts filled and unfilled parts of orders, liquidity at the current price,
-and all fees that were not claimed yet.
+and all fees that were not claimed yet. `market.position_amounts(position)` is
+the part of one position.
 
 ## Swaps
 

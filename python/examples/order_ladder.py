@@ -1,5 +1,7 @@
 """Quotes a ladder of limit orders around a price, and replaces it when the price moves.
 
+It cancels every limit order that the wallet has in the pool, also those it did not open.
+
 RPC_URL=... WS_URL=... POOL=... KEYPAIR=~/wallet.json python examples/order_ladder.py
 """
 

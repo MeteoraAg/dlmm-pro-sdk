@@ -1,5 +1,7 @@
 """Keeps liquidity on both sides of a price, and moves it when the price leaves its middle.
 
+It only moves and closes the position that it opens, so one that a killed run left stays open.
+
 RPC_URL=... WS_URL=... POOL=... KEYPAIR=~/wallet.json python examples/liquidity_ranges.py
 """
 
@@ -9,8 +11,9 @@ from decimal import Decimal
 
 from common import OutcomeUnknownError, Settings, TransactionFailedError, fair_price, send
 from solana.rpc.async_api import AsyncClient
+from solders.pubkey import Pubkey
 
-from dlmm_pro import Batch, LiquidityRange, Market, watch
+from dlmm_pro import Batch, LiquidityRange, Market, Position, watch
 
 RANGES_PER_SIDE = 3
 # How wide each range is, as a share of the price.
@@ -23,9 +26,14 @@ SHARE = Decimal("0.5")
 MIN_AMOUNT = 1_000
 
 
-def ranges(market: Market, price: Decimal) -> list[LiquidityRange]:
-    """Returns ranges of token Y below the price and of token X above it."""
-    available = market.inventory().total
+def ranges(market: Market, price: Decimal, position: Position | None) -> list[LiquidityRange]:
+    """Returns ranges of token Y below the price and of token X above it.
+
+    They share what is in the wallet and in the position that moves.
+    """
+    available = market.balances
+    if position:
+        available = available.plus(market.position_amounts(position))
     amount_x = int(available.x * SHARE / RANGES_PER_SIDE)
     amount_y = int(available.y * SHARE / RANGES_PER_SIDE)
     # A range with one token cannot reach over the price of the pool.
@@ -42,7 +50,10 @@ def ranges(market: Market, price: Decimal) -> list[LiquidityRange]:
     return result
 
 
-async def provide(rpc: AsyncClient, market: Market, settings: Settings) -> None:
+async def provide(
+    rpc: AsyncClient, market: Market, settings: Settings, opened: set[Pubkey]
+) -> None:
+    """Adds the positions that it opens to `opened`."""
     provided_at: Decimal | None = None
     sent = Batch()
     async for update in watch(market, rpc, settings.ws_url):
@@ -55,9 +66,10 @@ async def provide(rpc: AsyncClient, market: Market, settings: Settings) -> None:
         price = fair_price(market)
         if provided_at is not None and abs(price / provided_at - 1) < MOVE_AT:
             continue
-        position = next(iter(market.positions.values()), None)
-        wanted = ranges(market, price)
+        position = next((market.positions[key] for key in opened & market.positions.keys()), None)
+        wanted = ranges(market, price, position)
         sent = market.move_position(position, wanted) if position else market.open_position(wanted)
+        opened.update(sent.positions)
         try:
             await send(rpc, sent, settings.owner)
         except TransactionFailedError as error:
@@ -76,11 +88,13 @@ async def main() -> None:
     async with settings.connect() as rpc:
         market = await Market.load(rpc, settings.pool, settings.owner.pubkey())
         await send(rpc, market.setup_token_accounts(), settings.owner)
+        opened: set[Pubkey] = set()
         try:
-            await provide(rpc, market, settings)
+            await provide(rpc, market, settings, opened)
         finally:
             await market.refresh(rpc)
-            for position in market.positions.values():
+            for address in opened & market.positions.keys():
+                position = market.positions[address]
                 await send(rpc, market.close_position(position), settings.owner)
 
 

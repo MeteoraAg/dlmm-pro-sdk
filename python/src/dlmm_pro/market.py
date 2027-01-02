@@ -265,17 +265,22 @@ class Market:
             order_fill(self.pool, tick, self._find_tick(tick.tick_id)) for tick in order.open_ticks
         )
 
+    def position_amounts(self, position: Position) -> Amounts:
+        """Returns the liquidity of a position, with locked liquidity, and its fees."""
+        amounts = claimable_fees(self.pool, position, self._find_tick)
+        for item in position.ranges:
+            amounts = amounts.plus(
+                withdraw_amounts(self.pool.price, item.lower_id, item.upper_id, item.liquidity)
+            )
+        return amounts
+
     def inventory(self) -> Inventory:
         orders = positions = Amounts(0, 0)
         for order in self.orders.values():
             for fill in self.fills(order):
                 orders = orders.plus(fill.payout)
         for position in self.positions.values():
-            positions = positions.plus(claimable_fees(self.pool, position, self._find_tick))
-            for item in position.ranges:
-                positions = positions.plus(
-                    withdraw_amounts(self.pool.price, item.lower_id, item.upper_id, item.liquidity)
-                )
+            positions = positions.plus(self.position_amounts(position))
         return Inventory(self.balances, orders, positions)
 
     def open_orders(
