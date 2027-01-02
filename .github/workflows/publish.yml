@@ -7,6 +7,8 @@ on:
 jobs:
   test:
     name: Test
+    # Releases of the Go and Python SDKs have tags like go/v0.1.0.
+    if: ${{ !contains(github.ref_name, '/') }}
     # x86_64 LiteSVM's SBF JIT corrupts Node. The ARM build interprets SBF.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15

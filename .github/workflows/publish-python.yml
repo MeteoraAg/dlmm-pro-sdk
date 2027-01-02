@@ -1,0 +1,52 @@
+name: Publish Python
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  pypi:
+    name: Publish to PyPI
+    # The other packages of this repository have releases too.
+    if: startsWith(github.ref_name, 'python/v')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    environment: pypi
+    permissions:
+      contents: read
+      # PyPI trusts this workflow by its identity, without a token.
+      id-token: write
+    defaults:
+      run:
+        working-directory: python
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.14.0
+          enable-cache: false
+
+      - name: Check the release tag against pyproject.toml
+        run: |
+          version=$(uv version --short)
+          if [ "${GITHUB_REF_NAME#python/v}" != "$version" ]; then
+            echo "release tag $GITHUB_REF_NAME does not match package version $version" >&2
+            exit 1
+          fi
+
+      - name: Test
+        run: uv run --locked pytest
+
+      - name: Build
+        run: uv build
+
+      - name: Publish
+        run: uv publish --trusted-publishing always

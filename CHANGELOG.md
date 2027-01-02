@@ -19,6 +19,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## python [0.1.0] - [PR #45](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/45)
+
+### Added
+
+- Added a Python SDK for DLMM Pro release 0.2.0 for market makers, `dlmm-pro-sdk` on PyPI. It is built on `solana-py` and `solders`, and released with tags of the form `python/v0.1.0`.
+- Added `Market`, the state of a pool with the limit orders, positions and balances of one wallet. It builds transactions without RPC calls: it opens, cancels and replaces limit orders, opens, moves, claims and closes positions, and swaps.
+- Added `watch`, which keeps a `Market` up to date over a websocket and reconnects. `Market.apply` takes updates of another feed.
+- Added `Market.fills`, `Market.position_amounts` and `Market.inventory`: how far each limit order is filled, what it received and earned, what a position holds, and what the wallet has in total.
+- Added quotes for full and partial swaps, which match the program.
+- Added `build_transaction` and `build_message` for transactions of version 0 and version 1.
+- Added the `dlmm_pro.idl` package with the program's accounts, events, errors and instructions, generated from the same IDL as the TypeScript SDK. It leaves out the operator and admin instructions.
+- Added two example bots, one that quotes with limit orders and one that provides liquidity in ranges.
+
 ## go [0.1.0] - [PR #43](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/43)
 
 ### Added

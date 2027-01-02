@@ -1,6 +1,7 @@
 # DLMM Pro SDK
 
-TypeScript SDK, Rust crate and Go module for the Meteora DLMM Pro program.
+TypeScript SDK, Rust crate, Go module and Python package for the Meteora DLMM
+Pro program.
 
 The function reference is in [docs.md](docs.md).
 
@@ -241,6 +242,19 @@ go get github.com/MeteoraAg/dlmm-pro-sdk/go@latest
 ```
 
 Usage is in [go/README.md](go/README.md).
+
+## Python
+
+The Python SDK in [python/](python) is for market makers. It quotes with limit
+orders and liquidity ranges, follows a pool over a websocket, and is built on
+[solana-py](https://github.com/michaelhly/solana-py) and
+[solders](https://github.com/kevinheavey/solders):
+
+```bash
+pip install dlmm-pro-sdk
+```
+
+Usage is in [python/README.md](python/README.md).
 
 ## CPI Example
 

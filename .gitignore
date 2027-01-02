@@ -30,6 +30,13 @@ coverage/
 .turbo/
 *.tsbuildinfo
 
+# python
+__pycache__/
+.venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
 # os
 .DS_Store
 Thumbs.db
