@@ -1,0 +1,58 @@
+name: Python
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Lint and test
+    # LiteSVM is not reliable on x86_64, see publish.yml.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.14"]
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+    defaults:
+      run:
+        working-directory: python
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.14.0
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Generated code matches the IDL
+        run: uv run generate.py && git add --intent-to-add src && git diff --exit-code --stat -- src
+
+      - name: Lint
+        run: uv run ruff check . && uv run ruff format --check .
+
+      - name: Typecheck
+        run: uv run mypy
+
+      - name: Test
+        run: uv run pytest
+
+      - name: The package installs and imports
+        run: |
+          uv build --out-dir "$RUNNER_TEMP/dist"
+          uv run --isolated --no-project --with "$RUNNER_TEMP"/dist/*.whl python -c "import dlmm_pro"

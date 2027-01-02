@@ -81,3 +81,20 @@ jobs:
       - name: Check advisories
         working-directory: go
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  # advisories of the Python SDK's dependencies
+  uv_audit:
+    name: Uv Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.14.0
+
+      - name: Check advisories
+        working-directory: python
+        run: uv audit --locked --no-dev
