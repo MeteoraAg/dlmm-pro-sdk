@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-## python [0.1.0]
+## python [0.1.0] - [PR #45](https://github.com/MeteoraAg/dlmm-pro-sdk/pull/45)
 
 ### Added
 
